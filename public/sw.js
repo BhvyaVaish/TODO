@@ -1,4 +1,5 @@
-const CACHE_NAME = "sidekick-shell-v1";
+const CACHE_NAME = "sidekick-shell-v2";
+const NETWORK_FIRST_PATHS = new Set(["/app.js", "/extras.js", "/manifest.webmanifest"]);
 const PRECACHE = [
   "./",
   "./index.html",
@@ -67,7 +68,23 @@ self.addEventListener("fetch", event => {
     return;
   }
 
-  // Static assets (/assets/*, /app.js, /extras.js, icons, manifest): stale-while-revalidate
+  // Unhashed same-origin scripts/manifest: network-first so app updates apply immediately when online
+  if (NETWORK_FIRST_PATHS.has(url.pathname)) {
+    event.respondWith(
+      fetch(req)
+        .then(res => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then(c => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // Hashed static assets (/assets/*, icons): stale-while-revalidate
   event.respondWith(
     caches.open(CACHE_NAME).then(cache =>
       cache.match(req).then(cached => {
