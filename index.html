@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Sidekick</title>
+<meta name="color-scheme" content="light dark">
 <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
 <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
@@ -14,8 +15,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-:root{--w:480px;--pp:#E5E8CE;--cr:#F5F2DD;--ink:#1F2A22;--mu:#5F6F61;--sg:#789575;--vm:#E0502F;--md:#E9B93B;--ln:rgba(31,42,34,.2);--hs:#1F2A22;--sh:3px 3px 0 var(--hs);--mari:#F3D9A4;--rose:#F2C9BE;--ac:#C9DDB8;--serif:"Instrument Serif",Georgia,serif;--sans:"Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"DM Mono",ui-monospace,Menlo,monospace}
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--pp:#141C17;--cr:#1E2B23;--ink:#E5E8CE;--mu:#8FA391;--ln:rgba(229,232,206,.2);--hs:#050806;--mari:#4A3B1E;--rose:#4A2520;--ac:#2E4436}}
+:root{color-scheme:light dark;accent-color:var(--vm);--w:480px;--pp:#E5E8CE;--cr:#F5F2DD;--ink:#1F2A22;--mu:#5F6F61;--sg:#789575;--vm:#E0502F;--md:#E9B93B;--ln:rgba(31,42,34,.2);--hs:#1F2A22;--sh:3px 3px 0 var(--hs);--mari:#F3D9A4;--rose:#F2C9BE;--ac:#C9DDB8;--serif:"Instrument Serif",Georgia,serif;--sans:"Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"DM Mono",ui-monospace,Menlo,monospace}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--pp:#141C17;--cr:#1E2B23;--ink:#E5E8CE;--mu:#8FA391;--ln:rgba(229,232,206,.2);--hs:#050806;--mari:#4A3B1E;--rose:#4A2520;--ac:#2E4436}}
+:root[data-theme="light"]{color-scheme:light}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--pp);color:var(--ink);font:15px/1.5 var(--sans);overflow-x:clip}
 html:has(#sh.o,#au.o,#lk.o,#cd:not(:empty),#ed:not(:empty)){overflow:hidden}
@@ -179,7 +181,7 @@ details{margin-top:12px;border-top:1px dashed var(--ln);padding-top:8px}summary{
 .sw{display:flex;align-items:center;gap:10px;margin:10px 0}.sw input{width:20px;height:20px;accent-color:var(--vm);padding:0}
 .ed.sc{display:block;overflow:auto}#cd:not(:empty),#ed:not(:empty){position:fixed;inset:0;background:var(--pp);z-index:31}#ed:not(:empty){z-index:32}#cd .ed{z-index:31}#ed .ed{z-index:32}
 .hh{min-height:96px}
-:root[data-theme="dark"]{--pp:#141C17;--cr:#1E2B23;--ink:#E5E8CE;--mu:#8FA391;--ln:rgba(229,232,206,.2);--hs:#050806;--coffee:#C9A27E;--latte:#5C4634;--mint:#2D4233;--leaf:#39523D;--mari:#4A3B1E;--rose:#4A2520;--ac:#2E4436}
+:root[data-theme="dark"]{color-scheme:dark;--pp:#141C17;--cr:#1E2B23;--ink:#E5E8CE;--mu:#8FA391;--ln:rgba(229,232,206,.2);--hs:#050806;--coffee:#C9A27E;--latte:#5C4634;--mint:#2D4233;--leaf:#39523D;--mari:#4A3B1E;--rose:#4A2520;--ac:#2E4436}
 :root[data-theme="dark"] .stamp{filter:brightness(1.6)}
 .f1.dn{background:none;text-decoration:line-through;text-decoration-color:var(--vm);text-decoration-thickness:2px}
 #au{position:fixed;inset:0;background:var(--pp);z-index:70;display:none;align-items:safe center;justify-content:center;padding:calc(20px + env(safe-area-inset-top,0px)) calc(20px + env(safe-area-inset-right,0px)) calc(20px + env(safe-area-inset-bottom,0px)) calc(20px + env(safe-area-inset-left,0px));overflow-y:auto}#au.o{display:flex}.aub{width:100%;max-width:380px;margin:auto}
@@ -213,8 +215,21 @@ code{font:12px var(--mono);background:var(--ln);padding:1px 5px;border-radius:4p
   .lkb .brand{font-size:26px!important}.lkb .mu{margin:4px 0 10px!important}
   .pad{grid-template-columns:repeat(3,50px);gap:8px;margin-top:10px}.pad button{height:50px;font-size:20px}
 }
+input[type="date"],input[type="time"]{cursor:pointer}
+dialog#pkd[open]{display:block;width:min(410px,calc(100vw - 24px));max-width:none;max-height:90dvh;margin:auto;padding:16px 18px 18px;background:var(--pp);color:var(--ink);border:1.5px solid var(--ink);border-radius:22px;box-shadow:4px 4px 0 var(--hs);overflow-y:auto;overscroll-behavior:contain;animation:up .22s ease-out both}
+dialog#pkd::backdrop{background:rgba(15,25,19,.58);backdrop-filter:blur(2px);overflow:hidden;overscroll-behavior:contain}
+.pk-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}.pk-hd h2{font-size:24px}
+.pk-nav{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:4px 0 8px}.pk-nav select{width:auto;padding:5px 10px;font:500 12px var(--mono);border-radius:8px}
+.pk-tmr{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--cr);border:1.5px solid var(--ink);border-radius:14px;padding:10px 14px;margin:6px 0 10px}.pk-tmr b{font:400 38px/1 var(--serif);letter-spacing:-.02em}
+.pk-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin:4px 0 10px}.pk-b{border:1.3px solid var(--ln);background:var(--cr);color:var(--ink);border-radius:9px;padding:7px 2px;font:500 12px var(--mono);cursor:pointer;transition:transform .14s,background .14s,border-color .14s}.pk-b:hover{border-color:var(--ink)}.pk-b:active{transform:scale(.94)}.pk-b.on{background:var(--vm);color:#fff;border-color:var(--ink)}
+.pk-minrow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0 4px}.pk-adj{display:inline-flex;align-items:center;gap:4px}.pk-adj button{width:30px;height:30px;border:1.3px solid var(--ink);background:var(--cr);color:var(--ink);border-radius:8px;font:700 15px/1 var(--sans);cursor:pointer}.pk-adj span{min-width:30px;text-align:center;font:500 12px var(--mono)}
+@media(orientation:landscape) and (max-height:540px){
+  dialog#pkd[open]{width:min(540px,calc(100vw - 24px));padding:12px 14px 14px}
+  dialog#pkd .cld{min-height:32px;padding:2px}
+  .pk-tmr{padding:7px 12px;margin:4px 0 6px}.pk-tmr b{font-size:28px}.pk-grid{gap:4px;margin:2px 0 6px}.pk-b{padding:4px 2px;font-size:11px}
+}
 @media(pointer:coarse){input,textarea,select{font-size:16px}.tk select{font-size:13px}}
-</style></head><body><div id="app"></div><nav><div id="nav"></div></nav><div id="sh"></div><div id="cd"></div><div id="ed"></div><div id="ts"></div><div id="lk"></div><div id="au"></div>
+</style></head><body><div id="app"></div><nav><div id="nav"></div></nav><div id="sh"></div><div id="cd"></div><div id="ed"></div><div id="ts"></div><div id="lk"></div><div id="au"></div><dialog id="pkd" closedby="any" aria-labelledby="pkdt"></dialog>
 <script src="/app.js"></script>
 <script src="/extras.js"></script>
 <script type="module" src="/src/main.js"></script>

@@ -166,6 +166,17 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   ok(/fpill on/.test($(R, "app").innerHTML) && /Dynamic Programming/.test($(R, "fttop").textContent) && /2[45]:\d\d/.test($(R, "fttop").textContent), "Active Focus countdown pill & typed topic stay visible across tabs");
   ev(R, 'A.frst()');
   ok(!/fpill/.test($(R, "ftpill").className), "Resetting Focus timer clears active header pill");
+  // Custom botanical Date & Time picker dialog (#pkd)
+  ev(R, 'A.nt()');
+  click(R, "#tdt");
+  ok($(R, "pkd").hasAttribute("open") && /Calendar/.test($(R, "pkd").innerHTML) && /Today/.test($(R, "pkd").innerHTML), "Clicking date input opens custom botanical calendar dialog");
+  ev(R, 'var qBtn=document.querySelector(\'#pkd [data-pka="dapply"][data-v="\'+plus(2)+\'"]\'); qBtn.click();');
+  ok(!$(R, "pkd").hasAttribute("open") && $(R, "tdt").value === ev(R, "plus(2)"), "Picking date in custom calendar updates #tdt and closes picker");
+  click(R, "#ttm");
+  ok($(R, "pkd").hasAttribute("open") && /Clock/.test($(R, "pkd").innerHTML), "Clicking time input opens custom botanical time picker dialog");
+  ev(R, 'document.querySelector(\'#pkd [data-pka="ampm"][data-v="PM"]\').click(); document.querySelector(\'#pkd [data-pka="hr"][data-v="6"]\').click(); document.querySelector(\'#pkd [data-pka="min"][data-v="30"]\').click(); document.querySelector(\'#pkd [data-pka="tapply"]\').click();');
+  ok($(R, "ttm").value === "18:30" && $(R, "sh").classList.contains("o"), "Time picker sets 18:30 on #ttm and leaves New task sheet open");
+  ev(R, 'close()');
   // ---------- misc ----------
   ok(ev(R, "typeof persistLocal")==="function" && ev(R, "typeof SKH.saved")==="function", "hooks exposed");
   console.log("app tests pass", pass, "fail", fail); console.log("errors:", errs.length ? errs.slice(0, 6).join("\n") : "none"); process.exit(fail || errs.length ? 1 : 0);
