@@ -234,10 +234,24 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   click(R, '[data-a="fillday"]');
   ok(ev(R, 'var d=S.tasks.find(t=>t.t=="Flex D"),e=S.tasks.find(t=>t.t=="Flex E"); !!d.time && !!e.time && d.time!==e.time && mins(d.time)>=mins("10:45")'), "Fill gaps schedules untimed tasks into non-overlapping slots while respecting Dates event buffer");
   ev(R, 'A.sday("")');
-  // ---------- #6 Web Push / Reminders settings inside existing You tab (no new tab) ----------
+  // ---------- #6 Web Push / Reminders + Google Calendar sync UI inside existing You tab ----------
   ok(ev(R, 'TABS.length') === 6, "No extra tab added (6 tabs intact)");
   ev(R, 'tab="you";render(1)');
   ok(/Browser (&|&amp;) PWA alerts/.test($(R, "app").innerHTML) && /Background Web Push/.test($(R, "app").innerHTML), "You -> Reminders shows browser alert & Background Web Push status");
+  ok(/Real-time Google Calendar/.test($(R, "app").innerHTML) && /data-a="gcalin"/.test($(R, "app").innerHTML), "You tab renders Real-time Google Calendar sync controls");
+  // Exercise live SKH.gcal push/pull sync against mocked Google Calendar API
+  const gcalApiCalls = [];
+  R.fetch = async (url, init = {}) => {
+    gcalApiCalls.push({ url: String(url), method: (init.method || "GET").toUpperCase(), body: init.body ? JSON.parse(init.body) : null });
+    if ((init.method || "GET").toUpperCase() === "GET") return { ok: true, status: 200, json: async () => ({ items: [] }) };
+    if ((init.method || "").toUpperCase() === "DELETE") return { ok: true, status: 204 };
+    const b = init.body ? JSON.parse(init.body) : {};
+    return { ok: true, status: 200, json: async () => Object.assign({ updated: "2030-05-01T10:00:00Z" }, b) };
+  };
+  ev(R, 'S.tasks=[];S.comps=[];S.goals=[];newTask({t:"Live GCal Task",date:td(),time:"15:00",dur:30});SKH.gcal.setToken({accessToken:"GC_TOK",expiresAt:Date.now()+600000,email:"u@gmail.com"});');
+  await ev(R, 'SKH.gcal.sync({pull:true})');
+  ok(gcalApiCalls.some(c => c.method === "POST" && /calendars\/primary\/events/.test(c.url) && c.body.summary === "Live GCal Task"), "SKH.gcal.sync pushes Sidekick tasks directly to Google Calendar API");
+  ok(/Connected/.test($(R, "app").innerHTML) && /u@gmail\.com/.test($(R, "app").innerHTML), "You tab updates to Connected with synced count and user email");
   // ---------- misc ----------
   ok(ev(R, "typeof persistLocal")==="function" && ev(R, "typeof SKH.saved")==="function", "hooks exposed");
   console.log("app tests pass", pass, "fail", fail); console.log("errors:", errs.length ? errs.slice(0, 6).join("\n") : "none"); process.exit(fail || errs.length ? 1 : 0);

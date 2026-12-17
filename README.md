@@ -21,7 +21,7 @@ Sidekick pulls scattered hackathon deadlines, daily tasks, goals, habits, notes,
 | **Goals & Habits** | Long/short-term goals with duration-based notification cadences; daily/custom/weekly habits with **Exam & Travel Pause mode** (streak-safe without breaking streaks or firing nudges), streak freezes, and 12-week heatmaps. |
 | **Notes** | Google Keep-style pinned/others cards with bold header separation, grid/list layout toggle, checklist mode (`[ ]` / `[x]`), collapsible **Submission Snippet Vault** (GitHub, Live Demo, Pitch, Stack, Team, Bio), entity linking, voice dictation, and local version history. |
 | **Ask (Assistant)** | Works out of the box in **Rule-based mode** (`Plan my day`, `What’s due this week?`, start-by dates, URL scraping) and optionally upgrades with **Gemini BYOK** (with confirmation cards — never mutates data without approval). |
-| **Auth & Sync** | **Google Sign-In**, **Email/Password**, and **Guest Mode** (zero-account local-first), backed by **Firebase Auth + Cloud Firestore** or the included **Node.js + SQLite + SSE** server. |
+| **Auth & Sync** | **Google Sign-In**, **Email/Password**, and **Guest Mode** (zero-account local-first), backed by **Firebase Auth + Cloud Firestore** or the included **Node.js + SQLite + SSE** server, plus **Real-Time Two-Way Google Calendar Sync** (instant REST API push/pull on tasks, dates & deadlines). |
 | **PWA & Android** | Installable offline-capable PWA (`manifest.webmanifest` + Service Worker `sw.js`), plus Capacitor 7 Android wrapper with exact local alarms (`LocalNotifications`) and a native Java home-screen widget. |
 
 ---
@@ -90,6 +90,7 @@ Sidekick/
 │   ├── api.js                 # Self-hosted backend client + offline outbox
 │   ├── firebase-config.js     # Reads Firebase Web config strictly from VITE_FIREBASE_* env vars
 │   ├── firebase.js            # Lazy Firebase Auth (Google + Email) & Firestore + Teams
+│   ├── gcal.js                # Real-time two-way Google Calendar REST v3 sync engine
 │   ├── main.js                # Auth gate, sync lifecycle, shared teams & PWA install
 │   ├── native.js              # Capacitor notifications, widget bridge & calendar sync
 │   └── sync.js                # Pure local-first LWW + tombstone sync engine

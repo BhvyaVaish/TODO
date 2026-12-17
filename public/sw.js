@@ -1,4 +1,4 @@
-const CACHE_NAME = "sidekick-shell-v8";
+const CACHE_NAME = "sidekick-shell-v9";
 const NETWORK_FIRST_PATHS = new Set(["/app.js", "/extras.js", "/manifest.webmanifest"]);
 const PRECACHE = [
   "./",

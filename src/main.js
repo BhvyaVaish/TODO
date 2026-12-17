@@ -2,6 +2,7 @@ import { createSync, hash } from "./sync.js";
 import { fb, authMessage } from "./firebase.js";
 import { getServerUrl, setServerUrl } from "./api.js";
 import { askGemini, extractFromUrl, testKey, DEFAULT_MODEL } from "./ai.js";
+import { syncGoogleCalendar, formatGcalError } from "./gcal.js";
 import * as nat from "./native.js";
 
 const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -10,6 +11,70 @@ let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, pendingInvites = [
 let pwaPrompt = null, pwaInstalled = !!(typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches) || !!navigator.standalone;
 const envVapidPub = (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_VAPID_PUBLIC_KEY) || "";
 let webPushCfg = { checked: false, enabled: !!envVapidPub, publicKey: envVapidPub }, webPushSub = null;
+
+/* ---------------- Google Calendar real-time sync ---------------- */
+const GCAL_TOK_KEY = "sk_gcal_tok", GCAL_ON_KEY = "sk_gcal_on";
+let gcalTok = (() => { try { return JSON.parse(sessionStorage.getItem(GCAL_TOK_KEY) || "null"); } catch { return null; } })();
+let gcalBusy = false, gcalErr = "", gcalStat = { lastAt: 0, count: 0 }, gcalTimer = null, gcalQueued = null, suppressGcal = false, lastGcalPull = 0;
+const gcalMapKey = () => "sk_gcal_map:" + ((user && user.uid) || "guest");
+const gcalWasOn = () => { try { return localStorage.getItem(GCAL_ON_KEY) === "1"; } catch { return false; } };
+const gcalConnected = () => !!(gcalTok && gcalTok.accessToken && (!gcalTok.expiresAt || gcalTok.expiresAt > Date.now()));
+function setGcalTok(t) {
+  gcalTok = t || null;
+  try {
+    if (gcalTok) sessionStorage.setItem(GCAL_TOK_KEY, JSON.stringify(gcalTok));
+    else sessionStorage.removeItem(GCAL_TOK_KEY);
+  } catch {}
+}
+function loadGcalMap() { try { return JSON.parse(localStorage.getItem(gcalMapKey()) || "{}"); } catch { return {}; } }
+function saveGcalMap(m) { try { localStorage.setItem(gcalMapKey(), JSON.stringify(m || {})); } catch {} }
+
+async function runGcalSync({ pull = false } = {}) {
+  if (!gcalConnected() || !W.S) return null;
+  if (gcalBusy) {
+    gcalQueued = { pull: (gcalQueued && gcalQueued.pull) || pull };
+    return null;
+  }
+  gcalBusy = true; gcalErr = "";
+  if (W.tab === "you") W.render();
+  try {
+    if (pull) lastGcalPull = Date.now();
+    const res = await syncGoogleCalendar({
+      S: W.S,
+      token: gcalTok.accessToken,
+      map: loadGcalMap(),
+      pull,
+      importMeetings: !!(W.S.set && W.S.set.gcalIn),
+      uidFn: () => W.uid && W.uid()
+    });
+    saveGcalMap(res.map);
+    gcalStat = { lastAt: Date.now(), count: res.total };
+    if (res.localChanged) {
+      suppressGcal = true;
+      W.ens(); W.persistLocal();
+      if (sync) sync.saved();
+      suppressGcal = false;
+      W.render();
+    }
+    return res;
+  } catch (err) {
+    gcalErr = formatGcalError(err);
+    if (err && err.status === 401) setGcalTok(null);
+    return null;
+  } finally {
+    gcalBusy = false;
+    if (W.tab === "you") W.render();
+    if (gcalQueued) {
+      const q = gcalQueued; gcalQueued = null;
+      runGcalSync(q).catch(() => {});
+    }
+  }
+}
+function scheduleGcalPush() {
+  if (suppressGcal || !gcalConnected()) return;
+  clearTimeout(gcalTimer);
+  gcalTimer = setTimeout(() => { runGcalSync({ pull: false }).catch(() => {}); }, 600);
+}
 
 const aiCfg = () => { try { return Object.assign({ key: "", model: DEFAULT_MODEL }, JSON.parse(localStorage.getItem("sk_ai") || "{}")); } catch (e) { return { key: "", model: DEFAULT_MODEL }; } };
 const aiSave = c => localStorage.setItem("sk_ai", JSON.stringify(c));
@@ -209,6 +274,15 @@ async function begin(u) {
   if (sync) sync.stop(); sync = makeSync(u.uid); W.SKH.sync = sync;
   await sync.start(u.uid);
   await startSharedSync();
+  if (fb.consumeGoogleToken) {
+    try {
+      const tok = await fb.consumeGoogleToken();
+      if (tok && tok.accessToken) {
+        setGcalTok({ accessToken: tok.accessToken, expiresAt: Date.now() + (tok.expiresIn || 3300) * 1000, email: tok.email || u.email || "" });
+        if (gcalWasOn()) runGcalSync({ pull: true }).catch(() => {});
+      }
+    } catch {}
+  }
   nat.scheduleSoon(); W.render();
 }
 function onUser(u) {
@@ -693,6 +767,76 @@ A.pushtest = async () => {
     W.toast("Background push sent");
   } catch (e) { W.toast((e && e.message) || "Push test failed"); }
 };
+function gcalHtml() {
+  const conn = gcalConnected(), wasOn = gcalWasOn(), canOAuth = !!(fb && fb.connectGoogleCalendar);
+  const calUrl = fb.calendarFeedUrl ? fb.calendarFeedUrl() : "";
+  const syncedTxt = gcalStat.lastAt ? new Date(gcalStat.lastAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "";
+  const gcalIn = !!(W.S && W.S.set && W.S.set.gcalIn);
+  return '<div class="gn2">' +
+    '<div class="row sp"><span>Real-time Google Calendar</span><b>' + (gcalBusy ? "Syncing…" : conn ? "Connected" : wasOn ? "Reconnect needed" : "Not connected") + '</b></div>' +
+    (conn
+      ? '<div class="mu" style="margin-top:4px">' + (gcalTok && gcalTok.email ? W.esc(gcalTok.email) + " · " : "") + gcalStat.count + " event" + (gcalStat.count === 1 ? "" : "s") + (syncedTxt ? " · synced " + syncedTxt : "") + '</div>'
+      : '<div class="mu" style="margin-top:4px">' + (wasOn ? "Google OAuth calendar sessions expire about every hour on the web. Reconnect in one click." : "Connect with Google so tasks, competition dates, events, and goal deadlines push and update in real time.") + '</div>') +
+    (gcalErr ? '<div class="sg">' + W.esc(gcalErr) + '</div>' : "") +
+    (canOAuth ? '<div class="row" style="margin-top:10px;flex-wrap:wrap">' +
+      (conn
+        ? '<button type="button" class="btn s" data-a="gcalsync">Sync now</button><button type="button" class="ib" data-a="gcaldisc">Disconnect</button>'
+        : '<button type="button" class="btn" data-a="gcalconn">' + (wasOn ? "Reconnect Google Calendar" : "Connect Google Calendar") + '</button>') +
+    '</div>' : "") +
+    '<label class="sw" style="margin-top:10px"><input type="checkbox" data-a="gcalin"' + (gcalIn ? " checked" : "") + '> Import my Google Calendar meetings into Today</label>' +
+    (calUrl ? '<div class="row" style="margin-top:8px;flex-wrap:wrap"><button type="button" class="chip" data-a="copycal">copy live .ics feed URL</button></div>' : "") +
+    '<details style="margin-top:10px"><summary>How real-time sync works &amp; setup</summary>' +
+      '<div class="mu" style="margin-top:6px;line-height:1.55">' +
+        '<b>1. Instant sync:</b> Every task, date, or edit in Sidekick pushes directly to Google Calendar in ~1 second. Changes or cancellations made inside Google Calendar pull back every 30s and when you return to the tab.<br>' +
+        '<b>2. One-time Google Cloud check:</b> If Google blocks access, open Google Cloud Console (<code>sidekick-887a2</code>), enable <b>Google Calendar API</b>, and add your Gmail under <b>OAuth consent screen → Test users</b>.' +
+      '</div>' +
+    '</details>' +
+  '</div>';
+}
+A.gcalconn = async () => {
+  if (!fb.connectGoogleCalendar) { W.toast("Direct Google Calendar sync requires Firebase Google Auth"); return; }
+  gcalBusy = true; gcalErr = ""; W.render();
+  try {
+    const tok = await fb.connectGoogleCalendar();
+    if (!tok) return; // redirect flow in progress
+    setGcalTok({ accessToken: tok.accessToken, expiresAt: Date.now() + (tok.expiresIn || 3300) * 1000, email: tok.email || "" });
+    try { localStorage.setItem(GCAL_ON_KEY, "1"); } catch {}
+    gcalBusy = false;
+    const r = await runGcalSync({ pull: true });
+    if (r && !gcalErr) W.toast("Google Calendar synced (" + r.total + " events)");
+    else if (gcalErr) W.toast(gcalErr);
+  } catch (err) {
+    gcalBusy = false;
+    gcalErr = authMessage(err);
+    W.toast(gcalErr);
+    W.render();
+  }
+};
+A.gcalsync = async () => {
+  if (!gcalConnected()) { await A.gcalconn(); return; }
+  const r = await runGcalSync({ pull: true });
+  if (r && !gcalErr) W.toast("Google Calendar synced (" + r.total + " events)");
+  else if (gcalErr) W.toast(gcalErr);
+};
+A.gcaldisc = () => {
+  setGcalTok(null);
+  gcalErr = "";
+  try { localStorage.removeItem(GCAL_ON_KEY); localStorage.removeItem(gcalMapKey()); } catch {}
+  if (W.S && Array.isArray(W.S.tasks)) {
+    const before = W.S.tasks.length;
+    W.S.tasks = W.S.tasks.filter(t => !t.gcalExtId);
+    if (W.S.tasks.length !== before) W.save();
+  }
+  W.render();
+  W.toast("Google Calendar disconnected");
+};
+A.gcalin = (i, b) => {
+  if (!W.S) return;
+  W.S.set.gcalIn = b.checked ? 1 : 0;
+  W.save();
+  if (gcalConnected()) runGcalSync({ pull: true }).catch(() => {});
+  W.toast(b.checked ? "Importing Google Calendar meetings" : "Stopped importing Google Calendar meetings");
+};
 function aiHtml() {
   const c = aiCfg();
   const srvNote = serverAiReady() ? '<div class="chip g" style="margin-bottom:8px">Server AI enabled (no personal key needed)</div>' : "";
@@ -709,11 +853,13 @@ W.SKH = {
   native: nat.isNative, sync: null, ai, aiReady, cards,
   invitesHtml, shareHtml,
   extractUrl: fb.extractUrl ? u => fb.extractUrl(u) : null,
-  saved() { if (sync) sync.saved(); scheduleSharedPush(); nat.scheduleSoon(); },
+  saved() { if (sync) sync.saved(); scheduleSharedPush(); scheduleGcalPush(); nat.scheduleSoon(); },
   dot() { return user ? '<span class="sdot s-' + syncState + '" data-sdot title="' + statusText() + '"></span>' : ""; },
   sub() { return user ? "Signed in as " + (user.email || user.displayName) : "All data stays on this device"; },
-  panels() { return W.sec("Account", "") + accountHtml() + pwaHtml() + W.sec("Reminders", "") + remHtml() + W.sec("AI assistant", "") + aiHtml(); },
-  state: () => ({ user, syncState, mode, backend: fb.mode || "firebase" }), nat
+  panels() { return W.sec("Account", "") + accountHtml() + pwaHtml() + W.sec("Google Calendar", "") + gcalHtml() + W.sec("Reminders", "") + remHtml() + W.sec("AI assistant", "") + aiHtml(); },
+  state: () => ({ user, syncState, mode, backend: fb.mode || "firebase" }),
+  gcal: { sync: runGcalSync, state: () => ({ connected: gcalConnected(), err: gcalErr, stat: gcalStat }), setToken: setGcalTok },
+  nat
 };
 document.addEventListener("input", e => { const t = e.target; if (t.dataset && t.dataset.ai) { const c = aiCfg(); c[t.dataset.ai] = t.value.trim(); aiSave(c); } });
 document.addEventListener("keydown", e => {
@@ -722,9 +868,21 @@ document.addEventListener("keydown", e => {
     if (auReset) A.auresetok(); else A.ausub();
   }
 });
-addEventListener("online", () => { if (sync) { sync.flush(); sync.setStatus(); } });
+addEventListener("online", () => { if (sync) { sync.flush(); sync.setStatus(); } if (gcalConnected()) runGcalSync({ pull: true }).catch(() => {}); });
 addEventListener("offline", () => { if (sync) sync.setStatus(); });
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && gcalConnected() && Date.now() - lastGcalPull > 15000) runGcalSync({ pull: true }).catch(() => {});
+  });
+}
+addEventListener("focus", () => {
+  if (gcalConnected() && Date.now() - lastGcalPull > 15000) runGcalSync({ pull: true }).catch(() => {});
+});
+setInterval(() => {
+  if (gcalConnected() && (typeof document === "undefined" || !document.hidden)) runGcalSync({ pull: true }).catch(() => {});
+}, 30000);
 nat.initNative({ onResume: () => { if (sync) { sync.flush(); sync.setStatus(); } } });
 if (fb.configured) fb.onUser(onUser); else authReady = true;
 refreshWebPush();
+if (gcalConnected()) setTimeout(() => { runGcalSync({ pull: true }).catch(() => {}); }, 800);
 W.render();

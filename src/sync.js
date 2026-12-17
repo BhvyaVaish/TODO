@@ -2,7 +2,7 @@
 // so it is tested against an in-memory fake (tests/sync.test.mjs).
 export const COLS = ["tasks", "comps", "goals", "notes"];
 const SKIP = { tasks: [], comps: [], goals: [], notes: ["ver"] };          // fields kept on-device only
-export const SYNC_SET_KEYS = ["theme", "fs", "hap", "rem", "qh", "qs", "qe", "seen", "vault"]; // settings that follow the account
+export const SYNC_SET_KEYS = ["theme", "fs", "hap", "rem", "qh", "qs", "qe", "seen", "vault", "gcalIn"]; // settings that follow the account
 
 function sortKeys(v) {
   if (Array.isArray(v)) return v.map(sortKeys);

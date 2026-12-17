@@ -1,5 +1,6 @@
 import { firebaseConfig } from "./firebase-config.js";
 import { createApiBackend } from "./api.js";
+import { GCAL_SCOPE } from "./gcal.js";
 
 const fbConfigured = !!firebaseConfig.apiKey && !/^YOUR_/.test(firebaseConfig.apiKey);
 
@@ -12,7 +13,7 @@ function randomInviteCode() {
 
 function createLazyFirebase() {
   let ready = null;
-  let auth = null, db = null, fns = null;
+  let auth = null, db = null, fns = null, pendingGcalToken = null;
 
   async function init() {
     if (fns) return fns;
@@ -31,8 +32,16 @@ function createLazyFirebase() {
         db = fsMod.initializeFirestore(app, {
           localCache: fsMod.persistentLocalCache({ tabManager: fsMod.persistentMultipleTabManager() })
         });
-        // Finish any pending Google redirect login cleanly
-        try { await authMod.getRedirectResult(auth); } catch {}
+        // Finish any pending Google redirect login / Calendar connect cleanly
+        try {
+          const rr = await authMod.getRedirectResult(auth);
+          if (rr) {
+            const cred = authMod.GoogleAuthProvider.credentialFromResult(rr);
+            if (cred && cred.accessToken) {
+              pendingGcalToken = { accessToken: cred.accessToken, expiresIn: 3300, email: (rr.user && rr.user.email) || "" };
+            }
+          }
+        } catch {}
         fns = { authMod, fsMod };
         return fns;
       })();
@@ -69,15 +78,64 @@ function createLazyFirebase() {
     signInWithGoogle: async () => {
       const { authMod } = await init();
       const provider = new authMod.GoogleAuthProvider();
+      try { if (localStorage.getItem("sk_gcal_on") === "1") provider.addScope(GCAL_SCOPE); } catch {}
       provider.setCustomParameters({ prompt: "select_account" });
       try {
-        return await authMod.signInWithPopup(auth, provider);
+        const res = await authMod.signInWithPopup(auth, provider);
+        const cred = authMod.GoogleAuthProvider.credentialFromResult(res);
+        if (cred && cred.accessToken) {
+          pendingGcalToken = { accessToken: cred.accessToken, expiresIn: 3300, email: (res.user && res.user.email) || "" };
+        }
+        return res;
       } catch (err) {
         if (err && (err.code === "auth/popup-blocked" || err.code === "auth/operation-not-supported-in-this-environment")) {
           return await authMod.signInWithRedirect(auth, provider);
         }
         throw err;
       }
+    },
+    consumeGoogleToken: async () => {
+      await init();
+      const t = pendingGcalToken;
+      pendingGcalToken = null;
+      return t;
+    },
+    connectGoogleCalendar: async () => {
+      const { authMod } = await init();
+      const provider = new authMod.GoogleAuthProvider();
+      provider.addScope(GCAL_SCOPE);
+      provider.setCustomParameters({ prompt: "consent select_account", include_granted_scopes: "true" });
+      let res;
+      try {
+        if (auth.currentUser) {
+          const hasGoogle = (auth.currentUser.providerData || []).some(p => p.providerId === "google.com");
+          if (hasGoogle) {
+            res = await authMod.reauthenticateWithPopup(auth.currentUser, provider);
+          } else {
+            try {
+              res = await authMod.linkWithPopup(auth.currentUser, provider);
+            } catch (linkErr) {
+              if (linkErr && (linkErr.code === "auth/credential-already-in-use" || linkErr.code === "auth/provider-already-linked")) {
+                res = await authMod.reauthenticateWithPopup(auth.currentUser, provider);
+              } else {
+                throw linkErr;
+              }
+            }
+          }
+        } else {
+          res = await authMod.signInWithPopup(auth, provider);
+        }
+      } catch (err) {
+        if (err && (err.code === "auth/popup-blocked" || err.code === "auth/operation-not-supported-in-this-environment")) {
+          if (auth.currentUser) await authMod.reauthenticateWithRedirect(auth.currentUser, provider);
+          else await authMod.signInWithRedirect(auth, provider);
+          return null;
+        }
+        throw err;
+      }
+      const cred = authMod.GoogleAuthProvider.credentialFromResult(res);
+      if (!cred || !cred.accessToken) throw new Error("No Google Calendar access token returned.");
+      return { accessToken: cred.accessToken, expiresIn: 3300, email: (res.user && res.user.email) || "" };
     },
     reset: async e => (await init()).authMod.sendPasswordResetEmail(auth, e),
     signOut: async () => (await init()).authMod.signOut(auth),

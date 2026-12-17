@@ -5,6 +5,8 @@ import { createApp } from "../server/app.js";
 import { createSync } from "../src/sync.js";
 import { extractMetadataFromHtml, isPrivateIp } from "../server/scraper.js";
 import { generateVapidKeys, encryptWebPushPayload, buildVapidAuthHeader } from "../server/push.js";
+import { gcalEventIdForKey, buildWantedGcalEvents, syncGoogleCalendar, formatGcalError } from "../src/gcal.js";
+import { buildUserIcs } from "../server/ics.js";
 import vercelExtractHandler from "../api/extract-url.js";
 import vercelPushHandler from "../api/push.js";
 
@@ -345,6 +347,83 @@ function makeHttpAdapter(base, token, clientId) {
     const vpCfg = await callVercelPush("GET", "/api/push?action=config");
     const vpNoKeys = await callVercelPush("POST", "/api/push?action=test", { subscription: clientSub });
     ok(vpCfg.status === 200 && vpNoKeys.status === 503, "vercel push handler returns config & 503 when VAPID env vars are unset");
+
+    // 12. Real-time Google Calendar Sync (push + pull edits + external meeting import + ICS timed tasks)
+    ok(/^[a-v0-9]{10,40}$/.test(gcalEventIdForKey("t:abc123")), "gcalEventIdForKey emits valid base32hex ID");
+    const fakeStore = new Map();
+    const gcalFetch = async (url, init = {}) => {
+      const u = new URL(String(url));
+      const m = (init.method || "GET").toUpperCase();
+      if (m === "GET" && u.pathname.endsWith("/events")) {
+        const priv = u.searchParams.get("privateExtendedProperty");
+        let items = Array.from(fakeStore.values());
+        if (priv === "skSource=sidekick") items = items.filter(x => x.extendedProperties?.private?.skSource === "sidekick");
+        return { ok: true, status: 200, json: async () => ({ items }) };
+      }
+      if (m === "POST" && u.pathname.endsWith("/events")) {
+        const b = JSON.parse(init.body);
+        const ev = Object.assign({ status: "confirmed", updated: "2030-05-01T10:00:00Z" }, b);
+        fakeStore.set(ev.id, ev);
+        return { ok: true, status: 200, json: async () => ev };
+      }
+      if (m === "PATCH" && u.pathname.includes("/events/")) {
+        const id = decodeURIComponent(u.pathname.split("/events/")[1]);
+        const curEv = fakeStore.get(id);
+        if (!curEv) return { ok: false, status: 404, json: async () => ({ error: { message: "Not found" } }) };
+        const upd = Object.assign({}, curEv, JSON.parse(init.body), { updated: "2030-05-01T10:05:00Z" });
+        fakeStore.set(id, upd);
+        return { ok: true, status: 200, json: async () => upd };
+      }
+      if (m === "DELETE" && u.pathname.includes("/events/")) {
+        const id = decodeURIComponent(u.pathname.split("/events/")[1]);
+        fakeStore.delete(id);
+        return { ok: true, status: 204 };
+      }
+      return { ok: false, status: 404, json: async () => ({ error: { message: "Unhandled" } }) };
+    };
+    const S_gc = {
+      tasks: [
+        { id: "gt1", t: "Design review", date: "2030-05-10", time: "14:00", dur: 45, done: false, rep: "", u: 100 },
+        { id: "gt_rep", t: "Water", date: "2030-05-10", time: "08:00", rep: "daily", done: false }
+      ],
+      comps: [{ id: "gc1", name: "HackFinals", status: "Registered", time: "18:00", loc: "Main Hall", ms: [{ id: "gm1", type: "Demo", date: "2030-05-12", done: false }], u: 100 }],
+      goals: [{ id: "gg1", t: "Ship v2", kind: "short", due: "2030-05-20", paused: 0, prog: 20, ms: [], u: 100 }]
+    };
+    const gc1 = await syncGoogleCalendar({ S: S_gc, token: "TOK_GC", map: {}, pull: true, timeZone: "Asia/Kolkata", fetchImpl: gcalFetch, now: () => 500 });
+    ok(gc1.pushed === 3 && fakeStore.size === 3 && fakeStore.get(gcalEventIdForKey("t:gt1")).start.dateTime === "2030-05-10T14:00:00", "pushes timed task, milestone, and goal to Google Calendar");
+
+    // Simulate editing task directly inside Google Calendar -> pulled back into Sidekick
+    const gidT1 = gcalEventIdForKey("t:gt1");
+    fakeStore.set(gidT1, Object.assign({}, fakeStore.get(gidT1), {
+      start: { dateTime: "2030-05-11T16:30:00", timeZone: "Asia/Kolkata" },
+      end: { dateTime: "2030-05-11T17:30:00", timeZone: "Asia/Kolkata" },
+      updated: "2030-05-01T11:00:00Z"
+    }));
+    // Also add an external Google Calendar meeting -> imported into Sidekick tasks
+    fakeStore.set("ext_meet_1", {
+      id: "ext_meet_1",
+      summary: "Mentor Call",
+      status: "confirmed",
+      start: { dateTime: "2030-05-10T11:00:00+05:30" },
+      end: { dateTime: "2030-05-10T11:30:00+05:30" },
+      hangoutLink: "https://meet.google.com/abc-def"
+    });
+    const gc2 = await syncGoogleCalendar({ S: S_gc, token: "TOK_GC", map: gc1.map, pull: true, importMeetings: true, timeZone: "Asia/Kolkata", fetchImpl: gcalFetch, now: () => 600 });
+    ok(gc2.localChanged === true && S_gc.tasks[0].date === "2030-05-11" && S_gc.tasks[0].time === "16:30", "pulls rescheduled event date/time from Google Calendar back into Sidekick");
+    ok(S_gc.tasks.some(t => t.gcalExtId === "ext_meet_1" && t.t === "Mentor Call" && t.time === "11:00"), "imports external Google Calendar meetings into Sidekick");
+
+    // Mark task done in Sidekick -> deletes event from Google Calendar
+    S_gc.tasks[0].done = true;
+    const gc3 = await syncGoogleCalendar({ S: S_gc, token: "TOK_GC", map: gc2.map, pull: false, timeZone: "Asia/Kolkata", fetchImpl: gcalFetch, now: () => 700 });
+    ok(gc3.deleted === 1 && !fakeStore.has(gidT1), "completing task in Sidekick deletes event from Google Calendar");
+
+    ok(/Calendar API/i.test(formatGcalError({ status: 403, message: "Calendar API has not been used" })) && /expired/i.test(formatGcalError({ status: 401, message: "Invalid" })), "formats Google Calendar API errors clearly");
+
+    const icsOut = buildUserIcs([
+      { col: "tasks", data: { id: "it1", t: "Pitch rehearsal", date: "2030-05-10", time: "14:00", dur: 45, done: false } },
+      { col: "comps", data: { name: "CodeFest", status: "Registered", time: "10:00", loc: "Hall A", ms: [{ id: "im1", type: "Final", date: "2030-05-12", done: false }] } }
+    ]);
+    ok(/Pitch rehearsal/.test(icsOut) && /DTSTART:20300510T140000/.test(icsOut) && /REFRESH-INTERVAL;VALUE=DURATION:PT5M/.test(icsOut), "buildUserIcs includes timed tasks and refresh hints");
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
