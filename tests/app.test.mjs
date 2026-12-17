@@ -141,12 +141,16 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
     render(1);
   `);
   const todayHtml = $(R, "app").innerHTML;
-  ok(/Today’s items/.test(todayHtml) && /Morning water/.test(todayHtml) && /Daily reading/.test(todayHtml) && /Monthly ML Sprint/.test(todayHtml), "Today Feature 1 shows recurring, daily & long-term goals");
-  ok(/Today’s schedule/.test(todayHtml) && /Today non-recurring/.test(todayHtml) && !/Today’s schedule[\s\S]*Morning water/.test(todayHtml), "Today Feature 2 shows non-recurring tasks without recurring tasks");
+  const idxDates = todayHtml.indexOf("Dates</h2>"), idxTasks = todayHtml.indexOf("Today’s tasks</h2>"), idxGoals = todayHtml.indexOf("Goals</h2>");
+  ok(idxDates > 0 && idxDates < idxTasks && idxTasks < idxGoals, "Today page strictly orders Dates -> Today’s tasks -> Goals");
+  ok(/Today’s tasks/.test(todayHtml) && /Morning water/.test(todayHtml) && /Daily reading/.test(todayHtml) && /Monthly ML Sprint/.test(todayHtml) && /Today non-recurring/.test(todayHtml), "Today shows Tasks (list/timeline + New task), Daily & Long-term Goals");
+  ok(!/Today’s schedule/.test(todayHtml) && /\+ New task/.test(todayHtml), "Unified Today’s tasks section uses + New task without duplicate schedule heading");
   ok(/id="tcal"/.test(todayHtml) && !!R.document.querySelector('.wk button[data-a="sday"]'), "Next-week buttons and expandable future calendar present");
   ev(R, 'A.sday(plus(3))');
   const futHtml = $(R, "app").innerHTML;
   ok(/Future one-off deck/.test(futHtml) && /AI Workshop/.test(futHtml) && /14:30/.test(futHtml) && /IEEE/.test(futHtml), "Selecting future date shows scheduled task and Dates event");
+  ev(R, 'A.mvtmr(S.tasks.find(t=>t.t=="Today non-recurring").id)');
+  ok(ev(R, 'S.tasks.find(t=>t.t=="Today non-recurring").date') === ev(R, 'plus(1)'), "Move to tomorrow shifts task date by +1 day");
   ev(R, 'A.sday(""); tab="comps"; cv="cal"; cal.sel=plus(3); render(1)');
   ok(/AI Workshop/.test($(R, "app").innerHTML) && !/Goal: Monthly ML Sprint/.test($(R, "app").innerHTML), "Dates calendar shows competitions/events only");
   const goalPlan = JSON.parse(ev(R, `JSON.stringify(planReminders(14, new Date(td() + "T07:00:00").getTime()))`));
