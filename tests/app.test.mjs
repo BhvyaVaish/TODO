@@ -177,6 +177,20 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   ev(R, 'document.querySelector(\'#pkd [data-pka="ampm"][data-v="PM"]\').click(); document.querySelector(\'#pkd [data-pka="hr"][data-v="6"]\').click(); document.querySelector(\'#pkd [data-pka="min"][data-v="30"]\').click(); document.querySelector(\'#pkd [data-pka="tapply"]\').click();');
   ok($(R, "ttm").value === "18:30" && $(R, "sh").classList.contains("o"), "Time picker sets 18:30 on #ttm and leaves New task sheet open");
   ev(R, 'close()');
+  // Short-term reminders (NL parsing, manual quick reminder sheet, notify trigger + snooze, AI tool)
+  const pMin = ev(R, 'JSON.stringify(nlParse("remind me to drink water in 10 minutes"))');
+  const pm = JSON.parse(pMin);
+  ok(pm.rem === 1 && pm.inMin === 10 && pm.t === "Drink water" && pm.remAt > Date.now(), "nlParse parses relative 'in 10 minutes' short-term reminder");
+  const pHr = JSON.parse(ev(R, 'JSON.stringify(nlParse("remind me at 9 to call Alex"))'));
+  ok(pHr.rem === 1 && (pHr.time === "09:00" || pHr.time === "21:00") && pHr.t === "Call Alex", "nlParse parses bare 'at 9' reminder cleanly");
+  ev(R, 'A.rm()'); setv(R, "rmq", "Check oven"); click(R, '[data-a="rmp"][data-i="5"]'); click(R, '[data-a="rms"]');
+  ok(ev(R, 'S.tasks.some(t=>t.t=="Check oven"&&t.rem===1&&t.remAt>Date.now())'), "Manual Quick reminder creates synced short-term reminder task");
+  ev(R, 'var rmk=S.tasks.find(t=>t.t=="Check oven"); rmk.remAt=Date.now()-1000; rmk.nf=0; notify()');
+  ok(ev(R, 'S.tasks.find(t=>t.t=="Check oven").nf') === 1 && /Check oven/.test($(R, "ts").innerHTML) && /rmsnz/.test($(R, "ts").innerHTML), "notify fires due short-term reminder toast with Done/+5m controls");
+  ev(R, 'A.rmsnz(S.tasks.find(t=>t.t=="Check oven").id)');
+  ok(ev(R, 'var r2=S.tasks.find(t=>t.t=="Check oven"); r2.nf===0 && r2.remAt>Date.now()+180000'), "Snooze +5m reschedules reminder cleanly");
+  const aiRemDesc = ev(R, 'aiDescribe({name:"add_task",args:{title:"Stretch break",in_minutes:15,is_reminder:true}}).text');
+  ok(/Set reminder “Stretch break” · in 15 min/.test(aiRemDesc), "AI add_task tool supports in_minutes short-term reminders");
   // ---------- misc ----------
   ok(ev(R, "typeof persistLocal")==="function" && ev(R, "typeof SKH.saved")==="function", "hooks exposed");
   console.log("app tests pass", pass, "fail", fail); console.log("errors:", errs.length ? errs.slice(0, 6).join("\n") : "none"); process.exit(fail || errs.length ? 1 : 0);
