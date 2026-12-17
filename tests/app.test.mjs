@@ -301,6 +301,9 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   click(S_err, '[data-a="syncnow"]');
   await sleep(200);
   ok(S_err.SKH.state().syncState === "synced" && Object.keys(cloud.docs).some(k => cloud.docs[k].t === "Recovered task"), "Sync now recovers from initial sync failure and syncs local tasks");
+  // ---------- footer watermark ----------
+  const wmLink = R.document.querySelector("footer.wm a");
+  ok(!!wmLink && /Made by/.test(R.document.querySelector("footer.wm").textContent) && wmLink.textContent.trim() === "Bhvya Vaish" && wmLink.getAttribute("href") === "https://www.linkedin.com/in/bhvya-vaish", "footer renders Made by Bhvya Vaish watermark linking to LinkedIn");
   // ---------- misc ----------
   ok(ev(R, "typeof persistLocal")==="function" && ev(R, "typeof SKH.saved")==="function", "hooks exposed");
   console.log("app tests pass", pass, "fail", fail); console.log("errors:", errs.length ? errs.slice(0, 6).join("\n") : "none"); process.exit(fail || errs.length ? 1 : 0);

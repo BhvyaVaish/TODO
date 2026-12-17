@@ -23,7 +23,12 @@ html,body{margin:0;background:var(--pp);color:var(--ink);font:15px/1.5 var(--san
 html:has(#sh.o,#au.o,#lk.o,#cd:not(:empty),#ed:not(:empty)){overflow:hidden}
 body{background-image:radial-gradient(var(--ln) 1px,transparent 1.3px);background-size:20px 20px;background-attachment:fixed}
 body::after{content:"";position:fixed;inset:0;pointer-events:none;opacity:.08;mix-blend-mode:multiply;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.8' numOctaves='2'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")}
-#app{position:relative;z-index:1;max-width:var(--w);margin:0 auto;padding:calc(20px + env(safe-area-inset-top,0px)) calc(20px + env(safe-area-inset-right,0px)) calc(130px + env(safe-area-inset-bottom,0px)) calc(20px + env(safe-area-inset-left,0px));min-height:100vh;min-height:100dvh}
+#app{position:relative;z-index:1;max-width:var(--w);margin:0 auto;padding:calc(20px + env(safe-area-inset-top,0px)) calc(20px + env(safe-area-inset-right,0px)) 20px calc(20px + env(safe-area-inset-left,0px));min-height:calc(100vh - 120px);min-height:calc(100dvh - 120px)}
+footer.wm{position:relative;z-index:1;max-width:var(--w);margin:0 auto;padding:12px calc(20px + env(safe-area-inset-right,0px)) calc(92px + env(safe-area-inset-bottom,0px)) calc(20px + env(safe-area-inset-left,0px));text-align:center;font:500 11px var(--mono);letter-spacing:.06em;color:var(--mu)}
+footer.wm::before{content:"";display:block;border-top:1px dashed var(--ln);margin-bottom:14px}
+footer.wm a{display:inline-flex;align-items:center;min-height:24px;padding:2px 4px;color:var(--ink);font-family:var(--serif);font-style:italic;font-size:15px;letter-spacing:0;text-decoration:underline;text-decoration-color:var(--vm);text-underline-offset:3px;border-radius:4px;transition:color .18s}
+footer.wm a:hover{color:var(--vm)}
+footer.wm a:focus-visible{outline:2px solid var(--vm);outline-offset:2px}
 .an>*{animation:up .45s both}.an>*:nth-child(2){animation-delay:.05s}.an>*:nth-child(3){animation-delay:.1s}
 @keyframes up{from{opacity:0;transform:translateY(10px)}}
 h1,h2,h3{font-family:var(--serif);font-weight:400;margin:0}
@@ -201,7 +206,8 @@ code{font:12px var(--mono);background:var(--ln);padding:1px 5px;border-radius:4p
 @media(max-width:350px){.ng{columns:1}}
 @media(orientation:landscape) and (max-height:540px){
   :root{--w:min(680px,100%)}
-  #app{padding-top:calc(12px + env(safe-area-inset-top,0px));padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}
+  #app{padding-top:calc(12px + env(safe-area-inset-top,0px));padding-bottom:16px;min-height:calc(100vh - 80px);min-height:calc(100dvh - 80px)}
+  footer.wm{padding-bottom:calc(62px + env(safe-area-inset-bottom,0px))}
   .mh{min-height:96px}.mh .dt b{font-size:80px}.mh .sk{width:62px;right:40px;top:-4px}.mh .br{width:48px}
   .gr{font-size:20px;margin:4px 0 10px}.wk{margin-top:14px}.sc{margin:22px 0 6px}
   nav button{flex-direction:row;gap:5px;padding:8px 4px;min-height:40px;font-size:9.5px;letter-spacing:.04em}
@@ -231,7 +237,7 @@ dialog#pkd::backdrop{background:rgba(15,25,19,.58);backdrop-filter:blur(2px);ove
   .pk-tmr{padding:7px 12px;margin:4px 0 6px}.pk-tmr b{font-size:28px}.pk-grid{gap:4px;margin:2px 0 6px}.pk-b{padding:4px 2px;font-size:11px}
 }
 @media(pointer:coarse){input,textarea,select{font-size:16px}.tk select{font-size:13px}}
-</style></head><body><div id="app"></div><nav><div id="nav"></div></nav><div id="sh"></div><div id="cd"></div><div id="ed"></div><div id="ts"></div><div id="lk"></div><div id="au"></div><dialog id="pkd" closedby="any" aria-labelledby="pkdt"></dialog>
+</style></head><body><div id="app"></div><footer class="wm">Made by <a href="https://www.linkedin.com/in/bhvya-vaish" target="_blank" rel="noopener noreferrer">Bhvya Vaish</a></footer><nav><div id="nav"></div></nav><div id="sh"></div><div id="cd"></div><div id="ed"></div><div id="ts"></div><div id="lk"></div><div id="au"></div><dialog id="pkd" closedby="any" aria-labelledby="pkdt"></dialog>
 <script src="/app.js"></script>
 <script src="/extras.js"></script>
 <script type="module" src="/src/main.js"></script>
