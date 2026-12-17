@@ -331,7 +331,7 @@ function createLazyFirebase() {
               const ch = snap.docChanges()
                 .filter(x => x.type !== "removed")
                 .map(x => ({ id: x.doc.id, data: x.doc.data(), pending: x.doc.metadata.hasPendingWrites }));
-              if (ch.length) cb(ch);
+              if (ch.length || !snap.metadata.fromCache) cb(ch);
             }, err);
           }).catch(e => err && err(e));
           return () => { canceled = true; unsub(); };

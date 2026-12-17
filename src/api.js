@@ -288,6 +288,7 @@ export function createApiBackend() {
           };
         },
         set: async (col, id, data) => {
+          const bodyStr = JSON.stringify(data);
           if (typeof navigator !== "undefined" && navigator.onLine === false) {
             const q = readOutbox(uid).filter(x => !(x.col === col && x.id === id));
             q.push({ col, id, data });
@@ -296,10 +297,17 @@ export function createApiBackend() {
           }
           try {
             await flushOutbox(uid);
-            await req(`/api/sync/${encodeURIComponent(col)}/${encodeURIComponent(id)}`, {
+            const useKeepalive = typeof document !== "undefined" && document.visibilityState === "hidden" && bodyStr.length < 60000;
+            const r = await req(`/api/sync/${encodeURIComponent(col)}/${encodeURIComponent(id)}`, Object.assign({
               method: "PUT",
-              body: JSON.stringify(data)
-            });
+              body: bodyStr
+            }, useKeepalive ? { keepalive: true } : {}));
+            if (r && r.conflict === "kept_newer" && r.doc) {
+              queueMicrotask(() => {
+                const set = listeners.get(col);
+                if (set) set.forEach(l => l.cb([{ id, data: r.doc, pending: false }]));
+              });
+            }
           } catch (e) {
             if (!e.status) {
               const q = readOutbox(uid).filter(x => !(x.col === col && x.id === id));

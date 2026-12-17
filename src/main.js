@@ -6,8 +6,9 @@ import { syncGoogleCalendar, formatGcalError } from "./gcal.js";
 import * as nat from "./native.js";
 
 const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => new Promise(r => setTimeout(r, ms));
-let user = null, sync = null, syncState = "off", pendingN = 0, mode = localStorage.getItem("sk_mode") || "", auMode = "login", auErr = "", auInfo = "", auReset = false, auResetCode = "", authReady = false, busy = false;
-let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, pendingInvites = [], pendingInviteCode = "";
+let user = null, sync = null, syncState = "off", syncErr = "", pendingN = 0, mode = localStorage.getItem("sk_mode") || "", auMode = "login", auErr = "", auInfo = "", auReset = false, auResetCode = "", authReady = false, busy = false;
+let beginSeq = 0, activeUid = "", startingUid = "";
+let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, pendingInvites = [], pendingInviteCode = "";
 let pwaPrompt = null, pwaInstalled = !!(typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches) || !!navigator.standalone;
 const envVapidPub = (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_VAPID_PUBLIC_KEY) || "";
 let webPushCfg = { checked: false, enabled: !!envVapidPub, publicKey: envVapidPub }, webPushSub = null;
@@ -193,6 +194,8 @@ function removeSharedMeta(sharedId) {
 function stopSharedSync() {
   if (sharedUnsub) { try { sharedUnsub(); } catch {} sharedUnsub = null; }
   clearTimeout(sharedTimer);
+  sharedTimer = null;
+  sharedQueued = false;
   sharedKnown = {};
   pendingInvites = [];
 }
@@ -236,59 +239,105 @@ async function startSharedSync() {
   });
   await joinPendingInviteIfAny();
 }
-function scheduleSharedPush() {
-  if (!fb.shared || !user || !W.S) return;
+async function flushSharedPush() {
   clearTimeout(sharedTimer);
-  sharedTimer = setTimeout(async () => {
-    if (!user || !W.S) return;
+  sharedTimer = null;
+  if (!fb.shared || !user || !W.S) return;
+  if (sharedPushing) { sharedQueued = true; return; }
+  sharedPushing = true;
+  try {
     for (const c of W.S.comps) {
       if (!c.sharedId) continue;
       const h = sharedHash(c);
       if (sharedKnown[c.sharedId] !== h) {
         c.u = Math.max(Date.now(), (c.u || 0) + 1);
-        sharedKnown[c.sharedId] = h;
-        try { await fb.shared.push(c.sharedId, sharedPayload(c)); } catch {}
+        try {
+          await fb.shared.push(c.sharedId, sharedPayload(c));
+          sharedKnown[c.sharedId] = h;
+        } catch {}
       }
     }
-  }, 500);
+  } finally {
+    sharedPushing = false;
+    if (sharedQueued) { sharedQueued = false; flushSharedPush(); }
+  }
+}
+function scheduleSharedPush() {
+  if (!fb.shared || !user || !W.S) return;
+  clearTimeout(sharedTimer);
+  sharedTimer = setTimeout(() => { flushSharedPush().catch(() => {}); }, 500);
 }
 
 /* ---------------- sync lifecycle ---------------- */
 function makeSync(uid) {
   return createSync({
     getS: () => W.S, persist: () => W.persistLocal(), normalize: () => W.ens(),
-    changed: () => { if (W.cur) { const n = W.getN(W.cur.id); if (n) W.cur = n; } W.applySet && W.applySet(); W.render(); },
+    changed: () => {
+      if (W.cur) { const n = W.getN(W.cur.id); if (n) W.cur = n; }
+      W.applySet && W.applySet();
+      W.render();
+      if (W.dc && W.getC && W.getC(W.dc) && W.drawComp) {
+        const ae = typeof document !== "undefined" ? document.activeElement : null;
+        if (!ae || !ae.closest || !ae.closest("#cd")) W.drawComp();
+      }
+    },
     adapter: fb.adapter(uid), online: () => navigator.onLine,
-    status: (s, i) => { syncState = s; pendingN = i.pending; chrome(); },
+    status: (s, i) => { syncState = s; pendingN = (i && i.pending) || 0; syncErr = (i && i.error) || ""; chrome(); },
     storage: { get: k => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v) },
-    retryLater: fn => { const h = () => { removeEventListener("online", h); fn(); }; addEventListener("online", h); }
+    retryLater: fn => {
+      const h = () => { removeEventListener("online", h); fn(); };
+      addEventListener("online", h);
+      return () => removeEventListener("online", h);
+    }
   });
 }
 function wipeLocal() {
   const set = W.S.set; W.S = { tasks: [], comps: [], goals: [], notes: [], chat: [], stats: {}, focus: {}, set }; W.ens(); W.persistLocal(); W.render(1);
 }
+async function maybeConsumeGcalToken(u) {
+  if (!fb.consumeGoogleToken) return;
+  try {
+    const tok = await fb.consumeGoogleToken();
+    if (tok && tok.accessToken && user && user.uid === u.uid) {
+      setGcalTok({ accessToken: tok.accessToken, expiresAt: Date.now() + (tok.expiresIn || 3300) * 1000, email: tok.email || u.email || "" });
+      if (gcalWasOn()) runGcalSync({ pull: true }).catch(() => {});
+    }
+  } catch {}
+}
 async function begin(u) {
+  if (sync && (activeUid === u.uid || startingUid === u.uid)) {
+    await maybeConsumeGcalToken(u);
+    return;
+  }
+  const seq = ++beginSeq;
+  startingUid = u.uid;
   const prev = localStorage.getItem("sk_uid");
   if (prev && prev !== u.uid) { localStorage.removeItem("sk_known:" + prev); wipeLocal(); }
   localStorage.setItem("sk_uid", u.uid); localStorage.setItem("sk_mode", ""); mode = "";
-  if (sync) sync.stop(); sync = makeSync(u.uid); W.SKH.sync = sync;
-  await sync.start(u.uid);
-  await startSharedSync();
-  if (fb.consumeGoogleToken) {
-    try {
-      const tok = await fb.consumeGoogleToken();
-      if (tok && tok.accessToken) {
-        setGcalTok({ accessToken: tok.accessToken, expiresAt: Date.now() + (tok.expiresIn || 3300) * 1000, email: tok.email || u.email || "" });
-        if (gcalWasOn()) runGcalSync({ pull: true }).catch(() => {});
-      }
-    } catch {}
+  if (sync) sync.stop();
+  const s = makeSync(u.uid);
+  sync = s;
+  W.SKH.sync = s;
+  await s.start(u.uid);
+  if (seq !== beginSeq || !user || user.uid !== u.uid) {
+    if (sync !== s) s.stop();
+    return;
   }
+  activeUid = u.uid;
+  startingUid = "";
+  await startSharedSync();
+  if (seq !== beginSeq || !user || user.uid !== u.uid) return;
+  await maybeConsumeGcalToken(u);
+  if (seq !== beginSeq || !user || user.uid !== u.uid) return;
   nat.scheduleSoon(); W.render();
 }
 function onUser(u) {
   authReady = true; user = u;
   if (u) { hideGate(); begin(u); }
   else {
+    beginSeq++;
+    activeUid = "";
+    startingUid = "";
     stopSharedSync();
     if (sync) { sync.stop(); sync = null; W.SKH.sync = null; }
     if (!mode) showGate();
@@ -296,7 +345,13 @@ function onUser(u) {
   chrome(); W.render();
 }
 function statusText() {
-  return ({ synced: "Synced", syncing: pendingN ? "Syncing " + pendingN + " change" + (pendingN > 1 ? "s" : "") + "…" : "Syncing…", offline: "Offline · changes sync when you’re back online", error: "Sync problem. Retrying automatically.", off: "Not syncing" })[syncState] || "";
+  return ({
+    synced: "Synced",
+    syncing: pendingN ? "Syncing " + pendingN + " change" + (pendingN > 1 ? "s" : "") + "…" : "Syncing…",
+    offline: "Offline · changes sync when you’re back online",
+    error: syncErr ? "Sync problem (" + syncErr.slice(0, 80) + ") · retrying…" : "Sync problem. Retrying automatically.",
+    off: "Not syncing"
+  })[syncState] || "";
 }
 function chrome() {
   document.querySelectorAll("[data-sdot]").forEach(e => { e.className = "sdot s-" + syncState; e.title = statusText(); });
@@ -381,14 +436,20 @@ A.auresetok = async () => {
 A.signout = () => W.sheet('<h2>Sign out?</h2><div class="mu" style="margin-bottom:12px">Your data stays safe in your account and comes back when you sign in. It will be removed from this device.</div><div class="row"><button class="btn s f1" data-a="close">Cancel</button><button class="btn f1" data-a="signoutok">Sign out</button></div>');
 A.signoutok = async () => {
   W.close(); W.toast("Signing out…");
+  beginSeq++; activeUid = ""; startingUid = "";
   stopSharedSync();
-  if (sync) sync.flush();
+  if (sync) await Promise.race([sync.flush(), sleep(6000)]);
   try { await Promise.race([fb.settle(), sleep(6000)]); } catch (e) {}
   if (sync) { sync.forget(); sync.stop(); sync = null; W.SKH.sync = null; }
   localStorage.removeItem("sk_uid"); wipeLocal();
   try { await fb.signOut(); } catch (e) {}
 };
-A.syncnow = () => { if (sync) { sync.flush(); sync.setStatus(); W.toast("Syncing…"); } };
+A.syncnow = () => {
+  if (sync) { sync.flush(); sync.setStatus(); }
+  flushSharedPush().catch(() => {});
+  if (fb.mode === "server" && fb.settle) fb.settle().catch(() => {});
+  W.toast("Syncing…");
+};
 
 /* ---------------- shared team UI & actions ---------------- */
 function invitesHtml() {
@@ -631,7 +692,7 @@ function accountHtml() {
     const backendLabel = fb.mode === "firebase" ? "Firebase" : "Self-hosted server";
     return '<div class="gn2"><b>' + W.esc(user.email || user.displayName || "Signed in") + '</b>' +
       ' <span class="chip">' + backendLabel + '</span>' +
-      '<div class="mu" data-ss>' + statusText() + '</div>' +
+      '<div class="mu" data-ss>' + W.esc(statusText()) + '</div>' +
       '<div class="row" style="margin-top:10px;flex-wrap:wrap">' +
         '<button class="btn s" data-a="syncnow">Sync now</button>' +
         (fb.changePassword ? '<button class="btn s" data-a="chpwd">Password</button>' : "") +
@@ -854,7 +915,7 @@ W.SKH = {
   invitesHtml, shareHtml,
   extractUrl: fb.extractUrl ? u => fb.extractUrl(u) : null,
   saved() { if (sync) sync.saved(); scheduleSharedPush(); scheduleGcalPush(); nat.scheduleSoon(); },
-  dot() { return user ? '<span class="sdot s-' + syncState + '" data-sdot title="' + statusText() + '"></span>' : ""; },
+  dot() { return user ? '<span class="sdot s-' + syncState + '" data-sdot title="' + W.esc(statusText()) + '"></span>' : ""; },
   sub() { return user ? "Signed in as " + (user.email || user.displayName) : "All data stays on this device"; },
   panels() { return W.sec("Account", "") + accountHtml() + pwaHtml() + W.sec("Google Calendar", "") + gcalHtml() + W.sec("Reminders", "") + remHtml() + W.sec("AI assistant", "") + aiHtml(); },
   state: () => ({ user, syncState, mode, backend: fb.mode || "firebase" }),
@@ -868,14 +929,30 @@ document.addEventListener("keydown", e => {
     if (auReset) A.auresetok(); else A.ausub();
   }
 });
-addEventListener("online", () => { if (sync) { sync.flush(); sync.setStatus(); } if (gcalConnected()) runGcalSync({ pull: true }).catch(() => {}); });
+function flushAll() {
+  if (sync) { sync.flush(); sync.setStatus(); }
+  flushSharedPush().catch(() => {});
+}
+addEventListener("online", () => {
+  flushAll();
+  if (fb.mode === "server" && fb.settle) fb.settle().catch(() => {});
+  if (gcalConnected()) runGcalSync({ pull: true }).catch(() => {});
+});
 addEventListener("offline", () => { if (sync) sync.setStatus(); });
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && gcalConnected() && Date.now() - lastGcalPull > 15000) runGcalSync({ pull: true }).catch(() => {});
+    if (document.hidden) {
+      flushAll();
+    } else {
+      flushAll();
+      if (gcalConnected() && Date.now() - lastGcalPull > 15000) runGcalSync({ pull: true }).catch(() => {});
+    }
   });
 }
+addEventListener("pagehide", () => { flushAll(); });
+addEventListener("beforeunload", () => { flushAll(); });
 addEventListener("focus", () => {
+  if (sync) { sync.flush(); sync.setStatus(); }
   if (gcalConnected() && Date.now() - lastGcalPull > 15000) runGcalSync({ pull: true }).catch(() => {});
 });
 setInterval(() => {

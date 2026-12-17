@@ -65,5 +65,101 @@ const t = (id, x) => Object.assign({ id, t: id, done: false }, x || {});
   // 13. undo (restore deleted item) resurrects it
   A.S.tasks = A.S.tasks.filter(x => x.id !== "t3"); A.sync.flush(); await sleep(70); ok(!B.S.tasks.some(x => x.id === "t3"), "deleted before undo");
   A.S.tasks.push(t("t3", { t: "back" })); A.sync.flush(); await sleep(70); ok(B.S.tasks.some(x => x.id === "t3" && x.t === "back"), "restored item resurrects");
+
+  // 14. startup initialMerge error surfaces "error" status, does not lie "synced", and flush() retries
+  let allowInit = false;
+  const E = { S: Object.assign(blank(), { tasks: [t("e1")] }), store: new Map(), statuses: [] };
+  const ec = cloud.adapter("u_err");
+  const errAdapter = {
+    fetchAll: async col => { if (!allowInit) throw new Error("permission-denied"); return ec.adapter.fetchAll(col); },
+    listen: ec.adapter.listen,
+    set: ec.adapter.set
+  };
+  E.sync = createSync({
+    getS: () => E.S, persist() {}, normalize() {}, changed() {},
+    adapter: errAdapter, online: () => true,
+    status: (s, i) => E.statuses.push({ s, err: i && i.error }),
+    storage: { get: k => E.store.get(k) || null, set: (k, v) => E.store.set(k, v) }
+  });
+  const okInit = await E.sync.start("u_err");
+  ok(okInit === false && E.statuses[E.statuses.length - 1].s === "error" && /permission-denied/.test(E.statuses[E.statuses.length - 1].err), "startup failure surfaces error status");
+  ok(!cloud.docs["u_err/tasks/e1"], "failed startup does not push before merge");
+  allowInit = true;
+  await E.sync.flush(); await sleep(20);
+  ok(!!cloud.docs["u_err/tasks/e1"] && E.statuses[E.statuses.length - 1].s === "synced", "flush() retries failed startup merge and syncs");
+  E.sync.stop();
+
+  // 15. failed write does NOT mark known synced; other succeeding writes don't mask failure; retry + failed delete works
+  let failTaskWrite = true;
+  const F = { S: Object.assign(blank(), { tasks: [t("f1"), t("f2")] }), store: new Map(), statuses: [] };
+  const fc = cloud.adapter("u_fail");
+  const failAdapter = {
+    fetchAll: fc.adapter.fetchAll,
+    listen: fc.adapter.listen,
+    set: async (col, id, data) => {
+      if (col === "tasks" && id === "f1" && failTaskWrite) throw new Error("write-rejected");
+      return fc.adapter.set(col, id, data);
+    }
+  };
+  F.sync = createSync({
+    getS: () => F.S, persist() {}, normalize() {}, changed() {},
+    adapter: failAdapter, online: () => true,
+    status: s => F.statuses.push(s),
+    storage: { get: k => F.store.get(k) || null, set: (k, v) => F.store.set(k, v) }
+  });
+  await F.sync.start("u_fail"); await sleep(20);
+  ok(!cloud.docs["u_fail/tasks/f1"] && !!cloud.docs["u_fail/tasks/f2"], "f2 saved while f1 failed");
+  ok(F.statuses[F.statuses.length - 1] === "error", "error status preserved even though f2/meta succeeded: " + F.statuses[F.statuses.length - 1]);
+  ok(!F.sync._known().tasks.f1, "failed write not marked in known");
+  failTaskWrite = false;
+  await F.sync.flush(); await sleep(20);
+  ok(!!cloud.docs["u_fail/tasks/f1"] && F.statuses[F.statuses.length - 1] === "synced", "flush() retries failed write and turns synced");
+
+  // Failed delete must keep item deleted locally (even if snapshot/merge runs) and retry tombstone on flush()
+  failTaskWrite = true;
+  F.S.tasks = F.S.tasks.filter(x => x.id !== "f1");
+  await F.sync.flush(); await sleep(20);
+  ok(cloud.docs["u_fail/tasks/f1"].deleted !== true && F.statuses[F.statuses.length - 1] === "error", "failed delete leaves error status");
+  // Simulate second device/restart merge before delete succeeds: f1 must NOT resurrect
+  const F_re = { S: JSON.parse(JSON.stringify(F.S)), store: F.store, statuses: [] };
+  const fcRe = cloud.adapter("u_fail");
+  F.sync.stop();
+  failTaskWrite = false;
+  F_re.sync = createSync({
+    getS: () => F_re.S, persist() {}, normalize() {}, changed() {},
+    adapter: fcRe.adapter, online: () => true,
+    status: s => F_re.statuses.push(s),
+    storage: { get: k => F_re.store.get(k) || null, set: (k, v) => F_re.store.set(k, v) }
+  });
+  await F_re.sync.start("u_fail"); await sleep(20);
+  ok(!F_re.S.tasks.some(x => x.id === "f1") && cloud.docs["u_fail/tasks/f1"].deleted === true, "failed local delete does not resurrect on restart and pushes tombstone");
+  F_re.sync.stop();
+
+  // 16. self-healing stale sk_known when localStorage claims synced but cloud lacks the doc
+  const healStore = new Map();
+  const healTask = t("h1", { t: "Poisoned" });
+  const temp = device(cloud, "u_heal", Object.assign(blank(), { tasks: [healTask] }), healStore);
+  await temp.sync.start("u_heal"); await sleep(10); temp.sync.stop();
+  delete cloud.docs["u_heal/tasks/h1"]; // simulate doc missing in cloud while sk_known still remembers h1
+  const H = device(cloud, "u_heal", Object.assign(blank(), { tasks: [healTask] }), healStore);
+  await H.sync.start("u_heal"); await sleep(20);
+  ok(!!cloud.docs["u_heal/tasks/h1"] && cloud.docs["u_heal/tasks/h1"].t === "Poisoned", "initialMerge self-heals stale sk_known and uploads missing doc");
+  H.sync.stop();
+
+  // 17. clock skew: ahead device creates item, slower device deletes it -> delete wins instead of resurrecting
+  const skewBase = Date.now();
+  const scFast = cloud.adapter("u_skew"), scSlow = cloud.adapter("u_skew");
+  const Fast = { S: Object.assign(blank(), { tasks: [t("sk1", { t: "From fast clock" })] }), store: new Map() };
+  const Slow = { S: blank(), store: new Map() };
+  Fast.sync = createSync({ getS: () => Fast.S, persist() {}, normalize() {}, changed() {}, adapter: scFast.adapter, now: () => skewBase + 600000, storage: { get: k => Fast.store.get(k) || null, set: (k, v) => Fast.store.set(k, v) } });
+  Slow.sync = createSync({ getS: () => Slow.S, persist() {}, normalize() {}, changed() {}, adapter: scSlow.adapter, now: () => skewBase, storage: { get: k => Slow.store.get(k) || null, set: (k, v) => Slow.store.set(k, v) } });
+  await Fast.sync.start("u_skew"); await sleep(20);
+  await Slow.sync.start("u_skew"); await sleep(20);
+  ok(Slow.S.tasks.some(x => x.id === "sk1"), "slow-clock device received item from fast-clock device");
+  Slow.S.tasks = Slow.S.tasks.filter(x => x.id !== "sk1");
+  await Slow.sync.flush(); await sleep(80);
+  ok(cloud.docs["u_skew/tasks/sk1"].deleted === true && !Fast.S.tasks.some(x => x.id === "sk1") && !Slow.S.tasks.some(x => x.id === "sk1"), "delete from slower clock propagates and stays deleted on faster clock");
+  Fast.sync.stop(); Slow.sync.stop();
+
   console.log("sync tests pass", pass, "fail", fail); process.exit(fail ? 1 : 0);
 })();

@@ -252,6 +252,48 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   await ev(R, 'SKH.gcal.sync({pull:true})');
   ok(gcalApiCalls.some(c => c.method === "POST" && /calendars\/primary\/events/.test(c.url) && c.body.summary === "Live GCal Task"), "SKH.gcal.sync pushes TODO tasks directly to Google Calendar API");
   ok(/Connected/.test($(R, "app").innerHTML) && /u@gmail\.com/.test($(R, "app").innerHTML), "You tab updates to Connected with synced count and user email");
+  // ---------- cross-device sync regression tests (visibility flush, duplicate auth guard, syncnow recovery) ----------
+  // 1) Visibility hide / pagehide flushes edits immediately without waiting for 600ms debounce
+  ev(A, 'newTask({t:"Instant hide flush",time:"12:00"});save()');
+  // Trigger pagehide immediately (<20ms) — must flush straight to cloud without waiting 600ms
+  ev(A, 'window.dispatchEvent(new Event("pagehide"))');
+  await sleep(60);
+  ok(Object.keys(cloud.docs).some(k => k.startsWith("uid-1/tasks/") && cloud.docs[k].t === "Instant hide flush"), "pagehide immediately flushes pending task without waiting 600ms");
+  // 2) Duplicate onUser callbacks for same user do not wipe or break active sync
+  const preTasks = ev(A, "S.tasks.length");
+  ev(A, '__authCb(__USER__); __authCb(__USER__)');
+  await sleep(80);
+  ok(ev(A, "S.tasks.length") === preTasks && A.SKH.state().syncState === "synced", "duplicate onUser callbacks keep active sync intact");
+  // 3) Sync error state surfaces in You -> Account and recovers via Sync now
+  const S_err = boot("err", w => {
+    const origAdapter = cloud.adapter.bind(cloud);
+    let failFirst = true;
+    w.__CLOUD__ = {
+      adapter(uid) {
+        const inner = origAdapter(uid);
+        return {
+          online: inner.online,
+          flush: inner.flush,
+          adapter: {
+            fetchAll: async col => {
+              if (failFirst) { failFirst = false; throw new Error("permission-denied"); }
+              return inner.adapter.fetchAll(col);
+            },
+            listen: inner.adapter.listen,
+            set: inner.adapter.set
+          }
+        };
+      }
+    };
+  });
+  await sleep(100);
+  await signup(S_err, "err@x.com", "secret1"); await sleep(200);
+  ev(S_err, 'tab="you";render(1)');
+  ok(/Sync problem/.test($(S_err, "app").innerHTML), "failed initial sync shows Sync problem in You -> Account");
+  ev(S_err, 'newTask({t:"Recovered task"});save()');
+  click(S_err, '[data-a="syncnow"]');
+  await sleep(200);
+  ok(S_err.SKH.state().syncState === "synced" && Object.keys(cloud.docs).some(k => cloud.docs[k].t === "Recovered task"), "Sync now recovers from initial sync failure and syncs local tasks");
   // ---------- misc ----------
   ok(ev(R, "typeof persistLocal")==="function" && ev(R, "typeof SKH.saved")==="function", "hooks exposed");
   console.log("app tests pass", pass, "fail", fail); console.log("errors:", errs.length ? errs.slice(0, 6).join("\n") : "none"); process.exit(fail || errs.length ? 1 : 0);
