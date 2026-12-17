@@ -55,7 +55,9 @@ export const fb = {
     },
     async joinByCode(rawCode) {
       const sh = ensureShared(), u = W().__USER__;
-      const code = String(rawCode).trim().toUpperCase();
+      const upper = String(rawCode).trim().toUpperCase();
+      const m = upper.match(/SK-[A-Z0-9]{4,10}/);
+      const code = m ? m[0] : upper;
       const sc = Object.values(sh.comps).find(c => c.inviteCode === code);
       if (!sc) throw new Error("No shared competition matches that invite code.");
       if (!sc.members.some(m => m.uid === u.uid)) sc.members.push({ uid: u.uid, email: u.email, role: "member" });

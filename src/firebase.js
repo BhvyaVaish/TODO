@@ -7,7 +7,11 @@ const fbConfigured = !!firebaseConfig.apiKey && !/^YOUR_/.test(firebaseConfig.ap
 function randomInviteCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let out = "SK-";
-  for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  const bytes = typeof crypto !== "undefined" && crypto.getRandomValues ? crypto.getRandomValues(new Uint8Array(6)) : null;
+  for (let i = 0; i < 6; i++) {
+    const idx = bytes ? (bytes[i] % chars.length) : Math.floor(Math.random() * chars.length);
+    out += chars[idx];
+  }
   return out;
 }
 
@@ -245,15 +249,31 @@ function createLazyFirebase() {
         const upper = String(rawCode || "").trim().toUpperCase();
         const m = upper.match(/SK-[A-Z0-9]{4,10}/);
         const code = m ? m[0] : upper;
+        if (!code || /\//.test(code)) throw new Error("Enter a valid invite code (like SK-A4K92B).");
         const codeSnap = await fsMod.getDoc(fsMod.doc(db, "inviteCodes", code));
         if (!codeSnap.exists()) throw new Error("No shared competition matches that invite code.");
-        const { sharedId } = codeSnap.data();
+        const codeData = codeSnap.data() || {};
+        const { sharedId, ownerUid } = codeData;
+        if (!sharedId) throw new Error("Invalid invite code.");
         const ref = fsMod.doc(db, "sharedComps", sharedId);
-        await fsMod.updateDoc(ref, {
-          memberUids: fsMod.arrayUnion(u.uid),
-          members: fsMod.arrayUnion({ uid: u.uid, email: u.email || "", role: "member" }),
-          u: Date.now()
-        });
+        let existingSnap = null;
+        try { existingSnap = await fsMod.getDoc(ref); } catch {}
+        if (existingSnap && existingSnap.exists()) {
+          const ex = existingSnap.data();
+          if (Array.isArray(ex.memberUids) && ex.memberUids.includes(u.uid)) {
+            return docToShared(sharedId, ex);
+          }
+        }
+        try {
+          await fsMod.updateDoc(ref, {
+            memberUids: fsMod.arrayUnion(u.uid),
+            members: fsMod.arrayUnion({ uid: u.uid, email: u.email || "", role: ownerUid === u.uid ? "owner" : "member" }),
+            u: Date.now()
+          });
+        } catch (err) {
+          if (err && err.code === "not-found") throw new Error("Shared competition no longer exists.");
+          throw err;
+        }
         const after = await fsMod.getDoc(ref);
         if (!after.exists()) throw new Error("Shared competition no longer exists.");
         return docToShared(sharedId, after.data());
@@ -286,9 +306,12 @@ function createLazyFirebase() {
         const invSnap = await fsMod.getDoc(invRef);
         if (!invSnap.exists()) throw new Error("Invite not found.");
         const inv = invSnap.data();
-        await fsMod.updateDoc(invRef, { status: accept ? "accepted" : "declined" });
-        if (!accept) return { ok: true, accepted: false };
+        if (!accept) {
+          await fsMod.updateDoc(invRef, { status: "declined" });
+          return { ok: true, accepted: false };
+        }
         const comp = await this.joinByCode(inv.inviteCode);
+        await fsMod.updateDoc(invRef, { status: "accepted" });
         return { ok: true, accepted: true, comp };
       },
       async leave(sharedId) {

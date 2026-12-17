@@ -8,7 +8,7 @@ import * as nat from "./native.js";
 const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => new Promise(r => setTimeout(r, ms));
 let user = null, sync = null, syncState = "off", syncErr = "", pendingN = 0, mode = localStorage.getItem("sk_mode") || "", auMode = "login", auErr = "", auInfo = "", auReset = false, auResetCode = "", authReady = false, busy = false;
 let beginSeq = 0, activeUid = "", startingUid = "";
-let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, pendingInvites = [], pendingInviteCode = "";
+let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, shareBusy = {}, pendingInvites = [], pendingInviteCode = "";
 let pwaPrompt = null, pwaInstalled = !!(typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches) || !!navigator.standalone;
 const envVapidPub = (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_VAPID_PUBLIC_KEY) || "";
 let webPushCfg = { checked: false, enabled: !!envVapidPub, publicKey: envVapidPub }, webPushSub = null;
@@ -138,6 +138,11 @@ function reconcileCompTasks(c) {
   const msIds = new Set((c.ms || []).map(m => m.id));
   S.tasks = S.tasks.filter(t => !(t.cid === c.id && t.mid && !msIds.has(t.mid)));
   (c.ms || []).forEach(m => {
+    const matches = S.tasks.filter(t => t.mid === m.id);
+    if (matches.length > 1) {
+      const keep = matches[0];
+      S.tasks = S.tasks.filter(t => t.mid !== m.id || t === keep);
+    }
     const existing = S.tasks.find(t => t.mid === m.id);
     if (existing) {
       existing.t = c.name + ": " + m.type;
@@ -145,7 +150,22 @@ function reconcileCompTasks(c) {
       existing.done = !!m.done;
       existing.link = c.link || "";
     } else if (!m.done && m.date >= W.td()) {
-      W.mkMsTask(c, m);
+      S.tasks.push({
+        id: "ms_" + m.id,
+        t: c.name + ": " + m.type,
+        time: "",
+        dur: 0,
+        link: c.link || "",
+        notes: "",
+        date: m.date,
+        rep: "",
+        hist: [],
+        sub: [],
+        ord: S.tasks.length,
+        done: false,
+        mid: m.id,
+        cid: c.id
+      });
     }
   });
 }
@@ -154,11 +174,12 @@ function applySharedComp(sc, silent) {
   const S = W.S;
   let c = S.comps.find(x => x.sharedId === sc.sharedId || x.id === sc.sharedId);
   const d = sc.data || {};
+  const remoteDataU = Number(d.u !== undefined ? d.u : sc.u) || 0;
   if (!c) {
     c = Object.assign(
       { id: sc.sharedId, name: "", org: "", date: "", status: "Interested", link: "", fee: "", prize: "", eff: 0, team: [], ms: [], chk: [], subs: [], refl: "" },
       JSON.parse(JSON.stringify(d)),
-      { id: sc.sharedId, sharedId: sc.sharedId, shareCode: sc.inviteCode, ownerUid: sc.ownerUid, members: sc.members || [], u: sc.u || Date.now() }
+      { id: sc.sharedId, sharedId: sc.sharedId, shareCode: sc.inviteCode, ownerUid: sc.ownerUid, members: sc.members || [], u: remoteDataU || Date.now() }
     );
     S.comps.push(c);
     reconcileCompTasks(c);
@@ -168,16 +189,22 @@ function applySharedComp(sc, silent) {
     return c;
   }
   const dirty = sharedKnown[sc.sharedId] && sharedKnown[sc.sharedId] !== sharedHash(c);
+  const metaChanged = c.sharedId !== sc.sharedId ||
+    (sc.inviteCode && c.shareCode !== sc.inviteCode) ||
+    (sc.ownerUid && c.ownerUid !== sc.ownerUid) ||
+    JSON.stringify(c.members || []) !== JSON.stringify(sc.members || []);
   c.sharedId = sc.sharedId;
   c.shareCode = sc.inviteCode || c.shareCode;
   c.ownerUid = sc.ownerUid || c.ownerUid;
   c.members = sc.members || c.members || [];
-  if (!dirty && (sc.u || 0) >= (c.u || 0)) {
+  if (!dirty && remoteDataU >= (c.u || 0)) {
     SHARED_FIELDS.forEach(k => { if (d[k] !== undefined) c[k] = JSON.parse(JSON.stringify(d[k])); });
-    c.u = sc.u || c.u;
+    c.u = remoteDataU || c.u;
     reconcileCompTasks(c);
     W.ens(); W.persistLocal();
     sharedKnown[sc.sharedId] = sharedHash(c);
+  } else if (metaChanged) {
+    W.persistLocal();
   }
   if (!silent) { if (W.dc === c.id) W.drawComp(); W.render(); }
   return c;
@@ -187,7 +214,7 @@ function removeSharedMeta(sharedId) {
   if (!c) return;
   delete c.sharedId; delete c.shareCode; delete c.ownerUid; delete c.members;
   delete sharedKnown[sharedId];
-  W.persistLocal();
+  if (W.save) W.save(); else W.persistLocal();
   if (W.dc === c.id) W.drawComp();
   W.render();
 }
@@ -238,6 +265,21 @@ async function startSharedSync() {
     }
   });
   await joinPendingInviteIfAny();
+  await flushSharedPush();
+}
+function bumpDirtySharedComps() {
+  if (!fb.shared || !user || !W.S) return;
+  let bumped = false;
+  const t = Date.now();
+  for (const c of W.S.comps) {
+    if (!c.sharedId) continue;
+    const h = sharedHash(c);
+    if (sharedKnown[c.sharedId] !== h) {
+      c.u = Math.max(t, (c.u || 0) + 1);
+      bumped = true;
+    }
+  }
+  if (bumped) W.persistLocal();
 }
 async function flushSharedPush() {
   clearTimeout(sharedTimer);
@@ -251,6 +293,7 @@ async function flushSharedPush() {
       const h = sharedHash(c);
       if (sharedKnown[c.sharedId] !== h) {
         c.u = Math.max(Date.now(), (c.u || 0) + 1);
+        W.persistLocal();
         try {
           await fb.shared.push(c.sharedId, sharedPayload(c));
           sharedKnown[c.sharedId] = h;
@@ -340,7 +383,7 @@ function onUser(u) {
     startingUid = "";
     stopSharedSync();
     if (sync) { sync.stop(); sync = null; W.SKH.sync = null; }
-    if (!mode) showGate();
+    if (!mode || pendingInviteCode) showGate();
   }
   chrome(); W.render();
 }
@@ -490,7 +533,7 @@ function shareHtml(c) {
 
 A.cjoin = () => {
   if (!user) { W.toast("Sign in first to join a team competition"); showGate(); return; }
-  W.sheet('<h2>Join team competition</h2><div class="mu" style="margin-bottom:10px">Paste the invite code (like <code>SK-A4K92B</code>) or invite link from your teammate.</div><div class="fld"><label>Invite code or link</label><input id="cj_code" data-ent placeholder="SK-XXXXXX"></div><div class="row" style="margin-top:12px"><button class="btn s f1" data-a="close">Cancel</button><button class="btn f1" data-a="cjoingo">Join</button></div>');
+  W.sheet('<h2>Join team competition</h2><div class="mu" style="margin-bottom:10px">Paste the invite code (like <code>SK-A4K92B</code>) or invite link from your teammate.</div><div class="fld"><label>Invite code or link</label><input id="cj_code" placeholder="SK-XXXXXX"></div><div class="row" style="margin-top:12px"><button class="btn s f1" data-a="close">Cancel</button><button class="btn f1" data-a="cjoingo">Join</button></div>');
   setTimeout(() => { if ($("cj_code")) $("cj_code").focus(); }, 40);
 };
 A.cjoingo = async () => {
@@ -506,7 +549,8 @@ A.cjoingo = async () => {
 };
 A.cshare = async i => {
   if (!fb.shared || !user) { W.toast("Sign in first"); return; }
-  const c = W.getC(i); if (!c) return;
+  const c = W.getC(i); if (!c || c.sharedId || shareBusy[i]) return;
+  shareBusy[i] = true;
   try {
     const sc = await fb.shared.share(c.id, sharedPayload(c));
     c.sharedId = sc.sharedId;
@@ -518,12 +562,18 @@ A.cshare = async i => {
     W.save(); W.drawComp(); W.render();
     W.toast("Shared! Code: " + sc.inviteCode);
   } catch (e) { W.toast((e && e.message) || "Couldn’t share competition"); }
+  finally { delete shareBusy[i]; }
 };
 A.cinvsend = async i => {
   if (!fb.shared || !user) return;
   const c = W.getC(i), em = ($("cinv_em") && $("cinv_em").value.trim()) || "";
   if (!c || !c.sharedId) return;
   if (!em) { W.toast("Enter a teammate email"); return; }
+  const low = em.toLowerCase();
+  if ((c.members || []).some(m => (m.email || "").toLowerCase() === low)) {
+    W.toast("That teammate is already in the team");
+    return;
+  }
   try {
     const r = await fb.shared.inviteEmail(c.sharedId, c.name, c.shareCode, em);
     if ($("cinv_em")) $("cinv_em").value = "";
@@ -914,7 +964,7 @@ W.SKH = {
   native: nat.isNative, sync: null, ai, aiReady, cards,
   invitesHtml, shareHtml,
   extractUrl: fb.extractUrl ? u => fb.extractUrl(u) : null,
-  saved() { if (sync) sync.saved(); scheduleSharedPush(); scheduleGcalPush(); nat.scheduleSoon(); },
+  saved() { if (sync) sync.saved(); bumpDirtySharedComps(); scheduleSharedPush(); scheduleGcalPush(); nat.scheduleSoon(); },
   dot() { return user ? '<span class="sdot s-' + syncState + '" data-sdot title="' + W.esc(statusText()) + '"></span>' : ""; },
   sub() { return user ? "Signed in as " + (user.email || user.displayName) : "All data stays on this device"; },
   panels() { return W.sec("Account", "") + accountHtml() + pwaHtml() + W.sec("Google Calendar", "") + gcalHtml() + W.sec("Reminders", "") + remHtml() + W.sec("AI assistant", "") + aiHtml(); },
@@ -924,9 +974,16 @@ W.SKH = {
 };
 document.addEventListener("input", e => { const t = e.target; if (t.dataset && t.dataset.ai) { const c = aiCfg(); c[t.dataset.ai] = t.value.trim(); aiSave(c); } });
 document.addEventListener("keydown", e => {
-  if (e.key === "Enter" && e.target.tagName === "INPUT" && e.target.closest && e.target.closest("#au")) {
-    e.preventDefault();
-    if (auReset) A.auresetok(); else A.ausub();
+  if (e.key === "Enter" && e.target.tagName === "INPUT") {
+    if (e.target.closest && e.target.closest("#au")) {
+      e.preventDefault();
+      if (auReset) A.auresetok(); else A.ausub();
+      return;
+    }
+    if (e.target.id === "cj_code") {
+      e.preventDefault();
+      A.cjoingo();
+    }
   }
 });
 function flushAll() {

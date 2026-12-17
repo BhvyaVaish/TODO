@@ -59,8 +59,15 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   ev(B, 'tab="comps";render(1)'); await sleep(100);
   const bHtml = $(B, "app").innerHTML;
   ok(bHtml.indexOf("TeamHack") >= 0 || ev(B, 'A.cjoingo'), "team invite UI ready");
-  click(B, '[data-a="cjoin"]'); await sleep(50); setv(B, "cj_code", shCode); click(B, '[data-a="cjoingo"]'); await sleep(200);
-  ok(ev(B, 'S.comps.some(c=>c.name=="TeamHack"&&c.sharedId)') && ev(B, 'S.tasks.some(t=>t.t.indexOf("TeamHack: Submission")==0)'), "joining shared competition adds competition and milestone task");
+  click(B, '[data-a="cjoin"]'); await sleep(50); setv(B, "cj_code", "https://todo-planned.vercel.app/?invite=" + shCode.toLowerCase());
+  ev(B, 'document.getElementById("cj_code").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}))'); await sleep(200);
+  ok(ev(B, 'S.comps.some(c=>c.name=="TeamHack"&&c.sharedId)') && ev(B, 'S.tasks.some(t=>t.t.indexOf("TeamHack: Submission")==0)'), "joining shared competition via invite link + Enter key adds competition and milestone task");
+  // Teammate edits shared competition -> flushes immediately on pagehide -> owner receives update without duplicate milestone tasks
+  ev(B, 'var bc=S.comps.find(c=>c.name=="TeamHack"); bc.name="TeamHack Finals"; save(); window.dispatchEvent(new Event("pagehide"))'); await sleep(150);
+  ok(ev(GW, 'S.comps.some(c=>c.name=="TeamHack Finals")') && ev(GW, 'S.tasks.filter(t=>t.t.indexOf("TeamHack Finals: Submission")==0).length===1'), "teammate edit syncs to owner with single reconciled milestone task");
+  // Owner stops sharing -> teammate keeps competition locally as unshared
+  ev(GW, 'A.cunshare(S.comps.find(c=>c.name=="TeamHack Finals").id)'); await sleep(150);
+  ok(ev(B, '!S.comps.find(c=>c.name=="TeamHack Finals").sharedId'), "owner stopping share removes sharedId from teammate");
   // ---------- AI assistant ----------
   const calls = [];
   const AIW = boot("ai", w => { w.localStorage.setItem("sk_ai", JSON.stringify({ key: "KEY123", model: "gemini-flash-latest" })); w.fetch = async (url, init) => { const body = JSON.parse(init.body); calls.push({ url, init, body }); const ok2 = r => ({ ok: true, status: 200, json: async () => r });
