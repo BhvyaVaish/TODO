@@ -317,7 +317,7 @@ function compHtml(c){var sb=startBy(c.eff,c.date),fin=["Won","Lost","Result awai
  '<div class="fld"><label>Details &amp; agenda</label><textarea data-cf="desc" rows="2" placeholder="Tracks, rules, speakers, notes…">'+esc(c.desc)+'</textarea></div>'+
  '<div class="fld"><label>Team members (comma separated)</label><input data-cf="team" value="'+esc(c.team.join(", "))+'"></div>'+
  (window.SKH&&SKH.shareHtml?SKH.shareHtml(c):"")+
- sec("Dates &amp; milestones",c.ms.filter(function(m){return m.done}).length+"/"+c.ms.length)+'<div class="mu" style="margin-bottom:6px">Each date appears on Today &amp; Calendar and sends reminders.</div>'+ms.map(function(m){return '<div class="sbr" style="flex-wrap:wrap"><button class="mc'+(m.done?" on":"")+'" data-a="cmt" data-i="'+c.id+"|"+m.id+'">'+CK+'</button><span class="f1 '+(m.done?"dn":"")+'">'+m.type+'</span><input type="date" data-mf="'+m.id+'" value="'+m.date+'" style="width:auto;min-width:130px;padding:6px 8px;font-size:13px"><button class="ib" data-a="cmd" data-i="'+c.id+"|"+m.id+'">✕</button></div>'}).join("")+
+ sec("Dates &amp; milestones",c.ms.filter(function(m){return m.done}).length+"/"+c.ms.length)+'<div class="mu" style="margin-bottom:6px">Each date appears on Today &amp; Calendar and sends reminders.</div>'+ms.map(function(m){return '<div class="sbr" style="flex-wrap:wrap"><button class="mc'+(m.done?" on":"")+'" data-a="cmt" data-i="'+c.id+"|"+m.id+'">'+CK+'</button><span class="f1 '+(m.done?"dn":"")+'">'+esc(m.type)+'</span><input type="date" data-mf="'+m.id+'" value="'+esc(m.date)+'" style="width:auto;min-width:130px;padding:6px 8px;font-size:13px"><button class="ib" data-a="cmd" data-i="'+c.id+"|"+m.id+'">✕</button></div>'}).join("")+
  '<div class="row" style="margin-top:8px;flex-wrap:wrap"><select id="mty" style="width:auto;flex:1 1 110px">'+MT.map(function(x){return '<option>'+x+'</option>'}).join("")+'</select><input id="mdt" type="date" value="'+plus(7)+'" style="width:auto;flex:1 1 130px"><button class="btn s" data-a="cma" data-i="'+c.id+'">Add</button></div>'+
  sec("Hours &amp; plan",sb?sbTxt(sb):"")+'<div class="fld"><label>Hours / effort estimate</label><input type="number" min="0" data-cf="eff" value="'+(c.eff||"")+'"></div>'+(sb?'<div class="mu">'+(sb.now?"With about 2 hours a day, you should start today.":"With about 2 hours a day, start by "+fday(sb.d)+".")+'</div>':"")+
  sec("Checklist",c.chk.filter(function(x){return x.done}).length+"/"+c.chk.length)+c.chk.map(function(x){return '<div class="sbr"><button class="mc'+(x.done?" on":"")+'" data-a="ckt" data-i="'+c.id+"|"+x.id+'">'+CK+'</button><span class="f1 '+(x.done?"dn":"")+'">'+esc(x.t)+'</span><button class="ib" data-a="ckd" data-i="'+c.id+"|"+x.id+'">✕</button></div>'}).join("")+'<div class="row" style="margin-top:6px"><input data-ent placeholder="e.g. ID proof, demo video, GitHub link"><button class="btn s" data-a="cka" data-i="'+c.id+'">Add</button></div>'+
@@ -498,13 +498,13 @@ A.rmdone=function(i){var tk=getT(i);if(!tk)return;snap();tickTask(i,td());save()
 A.rmsnz=function(i){var tk=getT(i);if(!tk)return;var tg=new Date(Date.now()+5*60000);tk.date=ds(tg);tk.time=("0"+tg.getHours()).slice(-2)+":"+("0"+tg.getMinutes()).slice(-2);tk.rem=1;tk.remAt=tg.getTime();tk.nf=0;save();$("ts").className="";render();toast("Snoozed 5 min")};
 A.mvtmr=function(i){var t=getT(i);if(!t)return;snap();var nx=plus(1);t.date=nx;if(t.mid){var c=getC(t.cid),m=c&&c.ms.filter(function(x){return x.id==t.mid})[0];if(m)moveMs(c,m,nx)}save();if(sheetOpen())close();else render();toast("Moved to tomorrow",1)};
 A.te=function(i){var t=getT(i);if(!t)return;tcur=i;sheet(teHtml(t))};
-A.sadd=function(i){var t=getT(i),v=$("sbi").value.trim();if(!t||!v)return;t.sub.push({id:uid(),t:v,done:false});$("sbi").value="";$("sbl").innerHTML=subsHtml(t,1);save()};
+A.sadd=function(i){var t=getT(i),v=$("sbi").value.trim();if(!t||!v)return;t.sub.push({id:uid(),t:v,done:false});$("sbi").value="";$("sbl").innerHTML=subsHtml(t,1);save();render()};
 A.stog=function(i){var p=pair(i),t=getT(p[0]),s=t&&t.sub.filter(function(x){return x.id==p[1]})[0];if(!s)return;s.done=!s.done;save();if($("sbl")&&tcur==p[0])$("sbl").innerHTML=subsHtml(t,1);render();hap(8)};
-A.sdel=function(i){var p=pair(i),t=getT(p[0]);if(!t)return;t.sub=t.sub.filter(function(x){return x.id!=p[1]});save();if($("sbl"))$("sbl").innerHTML=subsHtml(t,1)};
+A.sdel=function(i){var p=pair(i),t=getT(p[0]);if(!t)return;t.sub=t.sub.filter(function(x){return x.id!=p[1]});save();if($("sbl"))$("sbl").innerHTML=subsHtml(t,1);render()};
 A.rev=function(){fill(revHtml())};
 A.rmv=function(i){var t=getT(i);if(t){t.date=plus(1);save();fill(revHtml());render()}};
 A.rdn=function(i){tickTask(i);save();fill(revHtml());render()};
-A.rall=function(){snap();revList().forEach(function(t){t.date=plus(1)});save();close();toast("Moved to tomorrow",1)};
+A.rall=function(){snap();revList().forEach(function(t){t.date=plus(1)});save();if(sheetOpen())close();else render();toast("Moved to tomorrow",1)};
 A.plan=function(){snap();PLAN.forEach(function(x){var t=getT(x.id);if(t){t.time=x.time;t.dur=x.dur}});var n=PLAN.length;PLAN=[];save();toast("Plan applied to "+n+" task"+(n==1?"":"s"),1);render()};
 A.fillday=function(i){var d=i||selDay(),p=planDay(d);if(!p.length){toast("No open slots left");return}snap();p.forEach(function(x){var t=getT(x.id);if(t){t.time=x.time;t.dur=x.dur}});save();render();toast("Filled "+p.length+" open slot"+(p.length==1?"":"s"),1)};
 /* focus */
@@ -590,7 +590,7 @@ A.nclose=function(){if(REC)REC.stop();noteSave();cur=null;edClose(render)};
 A.ndel=function(){if(!cur)return;snap();var id=cur.id;S.notes=S.notes.filter(function(n){return n.id!=id});save();cur=null;edClose(render);toast("Note deleted",1)};
 A.npin=function(){noteSave();cur.pin=!cur.pin;save();drawNote()};
 A.nview=function(){noteSave();nv=nv?0:1;drawNote()};
-A.nclr=function(i){if(!cur)return;cur.color=i||"";save();drawNote()};
+A.nclr=function(i){if(!cur)return;noteSave();cur.color=i||"";save();drawNote()};
 A.nlv=function(){nviewMode=nviewMode=="list"?"grid":"list";render()};
 A.vedit=function(){var v=vaultData();
  sheet('<h2>Submission vault</h2><div class="mu" style="margin-bottom:8px">Save your hackathon &amp; form links once. One tap copies them anywhere in Notes or Dates.</div>'+VAULT_FLDS.map(function(f){return '<div class="fld"><label>'+f[1]+'</label><input id="vlt_'+f[0]+'" value="'+esc(v[f[0]]||"")+'" placeholder="'+esc(f[2])+'"></div>'}).join("")+'<div class="row" style="margin-top:12px"><button type="button" class="btn s f1" data-a="close">Cancel</button><button type="button" class="btn f1" data-a="vsave">Save snippets</button></div>')};
@@ -672,7 +672,7 @@ document.addEventListener("input",function(e){var t=e.target,id=t.id,x=t.dataset
  if(id=="tq"){var p=nlParse(t.value),hasD=/\b(today|tonight|tomorrow|tmrw|tmr|in\s+\d+\s+days?|next\s+week|sun|mon|tue|wed|thu|fri|sat)/i.test(t.value)||findDates(t.value).length>0,pv=$("pv");if(hasD&&$("tdt"))$("tdt").value=p.date;if(p.time&&$("ttm"))$("ttm").value=p.time;if(p.dur&&$("tdur"))$("tdur").value=p.dur;var sD=hasD?p.date:(($("tdt")&&$("tdt").value)||p.date),sT=p.time||($("ttm")&&$("ttm").value)||"",sDu=p.dur||($("tdur")&&parseInt($("tdur").value))||0;if(pv)pv.innerHTML=t.value.trim()?nlChips({t:p.t,date:sD,time:sT,dur:sDu,rep:"",link:p.link}):"Timings and durations (for 30m) are optional."}
  else if(id=="gd"||id=="gt2"||id=="gt3")gprev();
  else if(x.tf&&tcur){var tk=getT(tcur),f=x.tf,v=t.value;if(!tk)return;if(f=="dur")tk.dur=Math.max(0,parseInt(v)||0);else if(f=="date"){if(v){tk.date=v;if(tk.mid){var cc=getC(tk.cid),mm=cc&&cc.ms.filter(function(q){return q.id==tk.mid})[0];if(mm)moveMs(cc,mm,v)}}}else tk[f]=v;save()}
- else if(x.cf&&dc){var c=getC(dc);if(!c)return;var cf=x.cf,val=t.value;if(cf=="team")c.team=val.split(",").map(function(s){return s.trim()}).filter(Boolean);else if(cf=="eff")c.eff=parseFloat(val)||0;else c[cf]=val;if(cf=="name")renameTasks(c);if(cf=="link")c.link=val.trim();save();if(cf=="status"||cf=="kind")drawComp()}
+ else if(x.cf&&dc){var c=getC(dc);if(!c)return;var cf=x.cf,val=t.value;if(cf=="team")c.team=val.split(",").map(function(s){return s.trim()}).filter(Boolean);else if(cf=="eff")c.eff=parseFloat(val)||0;else c[cf]=val;if(cf=="name")renameTasks(c);if(cf=="link"){c.link=val.trim();S.tasks.forEach(function(tk){if(tk.cid===c.id&&tk.mid)tk.link=c.link})}save();if(cf=="status"||cf=="kind")drawComp()}
  else if(x.gp){var g=getG(x.gp),cd2=t.closest(".gc");if(!g)return;g.prog=+t.value;cd2.querySelector(".gv").textContent=g.prog+"%";cd2.querySelector(".pr i").style.width=g.prog+"%"}
  else if(x.gfld){var g2=getG(x.gid);if(!g2)return;if(x.gfld=="due"&&t.value)g2.due=t.value;else if(x.gfld=="eff")g2.eff=parseFloat(t.value)||0;else if(x.gfld=="time")g2.time=t.value;save()}
  else if(id=="nti"||id=="nbd"||id=="ntg"||id=="nlk")noteSched();
@@ -691,7 +691,8 @@ document.addEventListener("change",function(e){var t=e.target,x=t.dataset,id=t.i
  else if(x.sf){var k=x.sf,v=t.type=="checkbox"?(t.checked?1:0):t.value;if(k=="fs")v=parseFloat(v);S.set[k]=v;save();if(k=="theme"||k=="fs")applySet()}
  else if(id=="gk"){var dd=t.value=="daily";$("gdl").style.display=dd?"none":"";$("ghb").style.display=dd?"":"none";gprev()}
  else if(id=="gcad")gprev();
- else if(id=="ftk"){F.tid=t.value;var ftk=getT(t.value);F.topic=ftk?ftk.t:"";if($("ftp"))$("ftp").value=F.topic;fUpd()}});
+ else if(id=="ftk"){F.tid=t.value;var ftk=getT(t.value);F.topic=ftk?ftk.t:"";if($("ftp"))$("ftp").value=F.topic;fUpd()}
+ else if(id=="nlk")noteSched()});
 document.addEventListener("keydown",function(e){var t=e.target;if(t&&t.matches&&t.matches('input[type="date"],input[type="time"]')&&(e.key=="Enter"||e.key==" "||e.key=="ArrowDown")){e.preventDefault();openPicker(t);return}if(e.key=="Escape"){var pkdEl=$("pkd");if(pkdEl&&(pkdEl.open||pkdEl.hasAttribute("open"))){if(!pkdEl.open)closePicker();return}if(sheetOpen()){close();return}if(cur){A.nclose();return}if(dc){cdClose();return}}if(e.key!="Enter")return;
  if(t.dataset&&t.dataset.ent!==undefined){e.preventDefault();var b=t.parentNode.querySelector("[data-a]");if(b)b.click();return}
  if(t.id=="nbd"){var pos=t.selectionStart,v=t.value,ls=v.lastIndexOf("\n",pos-1)+1,m=v.slice(ls,pos).match(/^\[( |x)\] ?(.*)$/i);if(m){e.preventDefault();if(!m[2].trim()){t.value=v.slice(0,ls)+v.slice(pos);t.selectionStart=t.selectionEnd=ls}else{t.value=v.slice(0,pos)+"\n[ ] "+v.slice(pos);t.selectionStart=t.selectionEnd=pos+5}noteSched()}}});

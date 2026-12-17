@@ -330,6 +330,67 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   // ---------- footer watermark ----------
   const wmLink = R.document.querySelector("footer.wm a");
   ok(!!wmLink && /Made by/.test(R.document.querySelector("footer.wm").textContent) && wmLink.textContent.trim() === "Bhvya Vaish" && wmLink.getAttribute("href") === "https://www.linkedin.com/in/bhvya-vaish", "footer renders Made by Bhvya Vaish watermark linking to LinkedIn");
+  // ---------- cross-tab consistency & all-tab smoke ----------
+  for (const tname of ["today", "comps", "goals", "notes", "ai", "you"]) {
+    click(R, `[data-a="tab"][data-i="${tname}"]`);
+    ok(ev(R, `tab === "${tname}"`) && $(R, "app").innerHTML.trim().length > 0, `tab "${tname}" renders without errors`);
+  }
+  // Competition link edit syncs linked milestone task.link on Today
+  click(R, `[data-a="tab"][data-i="comps"]`);
+  ev(R, `(() => {
+    const c = S.comps[0] || newComp({ name: "TestCompLink" });
+    addMs(c, "Submission", plus(0));
+    c.ms[c.ms.length - 1].id = "ms_link_test";
+    S.tasks.find(t => t.cid === c.id && t.date === plus(0) && /Submission/.test(t.t)).mid = "ms_link_test";
+    save();
+    openComp(c.id);
+    return true;
+  })()`);
+  const linkInp = R.document.querySelector('[data-cf="link"]');
+  if (linkInp) {
+    linkInp.value = "https://updated-comp.example.com";
+    linkInp.dispatchEvent(new R.Event("input", { bubbles: true }));
+  }
+  ok(ev(R, `S.tasks.some(t => t.mid === "ms_link_test" && t.link === "https://updated-comp.example.com")`), "competition link edit updates linked milestone task link on Today");
+  ev(R, `cdClose()`);
+  // Subtask add/delete updates Today subtask chip immediately
+  click(R, `[data-a="tab"][data-i="today"]`);
+  const subTid = ev(R, `(() => { const nt = newTask({ t: "Subtask parent", date: plus(0) }); save(); render(); return nt.id; })()`);
+  ev(R, `A.te("${subTid}")`);
+  const sbi = $(R, "sbi");
+  if (sbi) sbi.value = "First step";
+  click(R, `#sh [data-a="sadd"]`);
+  ok($(R, "app").textContent.includes("0/1"), "A.sadd updates Today subtask chip count immediately");
+  click(R, `#sh [data-a="sdel"]`);
+  ok(!$(R, "app").textContent.includes("0/1"), "A.sdel removes Today subtask chip count immediately");
+  ev(R, `close()`);
+  // Note color change saves unsaved title/body before redraw
+  click(R, `[data-a="tab"][data-i="notes"]`);
+  ev(R, `A.nnew()`);
+  const nti = $(R, "nti");
+  const nbd = $(R, "nbd");
+  if (nti && nbd) {
+    nti.value = "Unsaved Note Title";
+    nbd.value = "Unsaved note body text";
+  }
+  click(R, `[data-a="nclr"]`);
+  ok(ev(R, `S.notes.some(n => n.title === "Unsaved Note Title" && n.body === "Unsaved note body text")`), "note color change preserves unsaved title and body");
+  // A.rall on Today (without sheet open) moves today's undone tasks to tomorrow and re-renders Today
+  click(R, `[data-a="tab"][data-i="today"]`);
+  const rallTid = ev(R, `(() => { const nt = newTask({ t: "Move me tomorrow", date: plus(0) }); save(); render(); return nt.id; })()`);
+  ok($(R, "app").textContent.includes("Move me tomorrow"), "task appears on Today before Move to tomorrow");
+  ev(R, `A.rall()`);
+  ok(ev(R, `getT("${rallTid}").date === plus(1)`) && !$(R, "app").textContent.includes("Move me tomorrow"), "Move to tomorrow on Today moves tasks and immediately re-renders Today");
+  // Global search finds and opens note across tabs
+  ev(R, `A.srch()`);
+  const srInp = R.document.querySelector('#sh input');
+  if (srInp) {
+    srInp.value = "Unsaved Note Title";
+    srInp.dispatchEvent(new R.Event("input", { bubbles: true }));
+  }
+  ok($(R, "sh").textContent.includes("Unsaved Note Title"), "global search finds note across tabs");
+  click(R, `#sh [data-a="sr"]`);
+  ok(ev(R, `!!cur && cur.title === "Unsaved Note Title" && $("nti") && $("nti").value === "Unsaved Note Title"`), "clicking global search result opens the target note");
   // ---------- misc ----------
   ok(ev(R, "typeof persistLocal")==="function" && ev(R, "typeof SKH.saved")==="function", "hooks exposed");
   console.log("app tests pass", pass, "fail", fail); console.log("errors:", errs.length ? errs.slice(0, 6).join("\n") : "none"); process.exit(fail || errs.length ? 1 : 0);
