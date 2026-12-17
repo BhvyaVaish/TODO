@@ -124,6 +124,39 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   ok(ev(R, "upcoming(7).length") === 0 && ev(R, "dueM().length") === 0, "Won competitions excluded from upcoming and nudges");
   ok(!/NaN/.test(ev(R, "gcard(S.goals[0])")), "goal without due date renders without NaN");
   ok(!/javascript:/.test(ev(R, "ticket(S.comps[0])")), "ticket strips unsafe javascript: links");
+  // ---------- new enhanced workflows (Today dual agenda/schedule, Dates events, Goal cadence/time, Keep notes) ----------
+  ev(R, `
+    S.tasks=[]; S.comps=[]; S.goals=[]; S.notes=[]; tday=""; tab="today"; vw="list"; cv="tickets";
+    var fut = plus(3);
+    newTask({t:"Morning water", rep:"daily", time:"08:00"});
+    newTask({t:"Future one-off deck", date:fut, time:"15:00", dur:45});
+    newTask({t:"Today non-recurring", date:td(), time:"11:00"});
+    var evc = newComp({name:"AI Workshop", kind:"event", org:"IEEE", time:"14:30", loc:"Hall B", link:"https://ieee.org", eff:4});
+    addMs(evc, "Event", fut);
+    var wg = newGoal({t:"Monthly ML Sprint", kind:"short", start:td(), due:plus(30), next:td(), time:"19:30"});
+    var dg = newGoal({t:"Daily reading", kind:"daily", time:"21:30"});
+    var n1 = {id:"kn1", title:"Keep Title", body:"[ ] First item\\nSecond line", pin:true, color:"#C9DDB8", tags:["idea"], link:"", ver:[], upd:Date.now()};
+    var n2 = {id:"kn2", title:"Other Note", body:"Plain note contents", pin:false, color:"", tags:[], link:"", ver:[], upd:Date.now()};
+    S.notes.push(n1, n2);
+    render(1);
+  `);
+  const todayHtml = $(R, "app").innerHTML;
+  ok(/Today’s items/.test(todayHtml) && /Morning water/.test(todayHtml) && /Daily reading/.test(todayHtml) && /Monthly ML Sprint/.test(todayHtml), "Today Feature 1 shows recurring, daily & long-term goals");
+  ok(/Today’s schedule/.test(todayHtml) && /Today non-recurring/.test(todayHtml) && !/Today’s schedule[\s\S]*Morning water/.test(todayHtml), "Today Feature 2 shows non-recurring tasks without recurring tasks");
+  ok(/id="tcal"/.test(todayHtml) && !!R.document.querySelector('.wk button[data-a="sday"]'), "Next-week buttons and expandable future calendar present");
+  ev(R, 'A.sday(plus(3))');
+  const futHtml = $(R, "app").innerHTML;
+  ok(/Future one-off deck/.test(futHtml) && /AI Workshop/.test(futHtml) && /14:30/.test(futHtml) && /IEEE/.test(futHtml), "Selecting future date shows scheduled task and Dates event");
+  ev(R, 'A.sday(""); tab="comps"; cv="cal"; cal.sel=plus(3); render(1)');
+  ok(/AI Workshop/.test($(R, "app").innerHTML) && !/Goal: Monthly ML Sprint/.test($(R, "app").innerHTML), "Dates calendar shows competitions/events only");
+  const goalPlan = JSON.parse(ev(R, `JSON.stringify(planReminders(14, new Date(td() + "T07:00:00").getTime()))`));
+  const mlRem = goalPlan.filter(x => x.title === "Monthly ML Sprint");
+  ok(mlRem.length >= 2 && new Date(mlRem[0].at).toTimeString().slice(0, 5) === "19:30", "Duration goal schedules notifications at chosen time & cadence");
+  ev(R, 'tab="notes"; render(1)');
+  const notesHtml = $(R, "app").innerHTML;
+  ok(/Pinned/.test(notesHtml) && /Others/.test(notesHtml) && /nc-hd/.test(notesHtml) && /nc-cls/.test(notesHtml), "Notes renders Keep-style Pinned/Others, separated header/contents, and checklist card");
+  ev(R, 'A.ncchk("kn1|0"); A.nlv()');
+  ok(ev(R, 'S.notes[0].body.startsWith("[x] First item")') && /nl-list/.test($(R, "app").innerHTML), "Card-level checklist toggle and Keep list-view toggle work");
   // ---------- misc ----------
   ok(ev(R, "typeof persistLocal")==="function" && ev(R, "typeof SKH.saved")==="function", "hooks exposed");
   console.log("app tests pass", pass, "fail", fail); console.log("errors:", errs.length ? errs.slice(0, 6).join("\n") : "none"); process.exit(fail || errs.length ? 1 : 0);

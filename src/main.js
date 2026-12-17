@@ -54,7 +54,7 @@ A.pwainstall = async () => {
 };
 
 /* ---------------- shared team competitions ---------------- */
-const SHARED_FIELDS = ["name", "org", "date", "status", "link", "fee", "prize", "eff", "team", "ms", "chk", "subs", "refl"];
+const SHARED_FIELDS = ["name", "kind", "org", "date", "time", "loc", "desc", "status", "link", "fee", "prize", "eff", "team", "ms", "chk", "subs", "refl"];
 function sharedPayload(c) {
   const o = { id: c.sharedId || c.id, u: c.u || Date.now() };
   SHARED_FIELDS.forEach(k => { if (c[k] !== undefined) o[k] = c[k]; });
