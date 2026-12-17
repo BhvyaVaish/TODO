@@ -8,6 +8,8 @@ const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => 
 let user = null, sync = null, syncState = "off", pendingN = 0, mode = localStorage.getItem("sk_mode") || "", auMode = "login", auErr = "", auInfo = "", auReset = false, auResetCode = "", authReady = false, busy = false;
 let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, pendingInvites = [], pendingInviteCode = "";
 let pwaPrompt = null, pwaInstalled = !!(typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches) || !!navigator.standalone;
+const envVapidPub = (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_VAPID_PUBLIC_KEY) || "";
+let webPushCfg = { checked: false, enabled: !!envVapidPub, publicKey: envVapidPub }, webPushSub = null;
 
 const aiCfg = () => { try { return Object.assign({ key: "", model: DEFAULT_MODEL }, JSON.parse(localStorage.getItem("sk_ai") || "{}")); } catch (e) { return { key: "", model: DEFAULT_MODEL }; } };
 const aiSave = c => localStorage.setItem("sk_ai", JSON.stringify(c));
@@ -569,13 +571,128 @@ function accountHtml() {
   return '<div class="gn2"><b>Using Sidekick without an account (Guest)</b><div class="mu">Your data stays on this device only.</div><button class="btn" data-a="aushow" style="margin-top:10px">Sign in or create account</button>' + serverCfgHtml() + '</div>';
 }
 function remHtml() {
-  if (!nat.isNative) return '<div class="gn2"><div class="mu">On the web, reminders appear as in-app popups and browser notifications. The Android app schedules real phone alarms that work even when Sidekick is closed.</div></div>';
+  if (!nat.isNative) {
+    const hasNotif = typeof Notification !== "undefined";
+    const perm = hasNotif ? Notification.permission : "unsupported";
+    const hasPush = typeof navigator !== "undefined" && "serviceWorker" in navigator && "PushManager" in window;
+    const pushSupported = !!(webPushCfg.enabled && webPushCfg.publicKey);
+    return '<div class="gn2">' +
+      '<div class="row sp"><span>Browser &amp; PWA alerts</span><b>' + (perm === "granted" ? "allowed" : perm === "denied" ? "blocked" : perm === "default" ? "not allowed yet" : "unsupported") + '</b></div>' +
+      '<div class="row sp" style="margin-top:6px"><span>Background Web Push</span><b>' + (webPushSub ? "on" : !hasPush ? "browser unsupported" : pushSupported ? "ready" : "VAPID not set") + '</b></div>' +
+      '<div class="mu" style="margin-top:6px">' +
+        (webPushSub
+          ? "Subscribed for background Web Push alerts (with Done / +5m actions)."
+          : pushSupported
+            ? "Enable background Web Push to receive scheduled task alerts even when Sidekick is closed."
+            : "In-app &amp; Service Worker notifications alert while Sidekick is open. Add VAPID keys on your server for closed-tab Web Push.") +
+      '</div>' +
+      '<div class="row" style="margin-top:10px;flex-wrap:wrap">' +
+        (perm === "default" ? '<button type="button" class="btn" data-a="gnotif">Allow notifications</button>' : "") +
+        (perm !== "denied" && hasNotif ? '<button type="button" class="btn s" data-a="webremtest">Test notification</button>' : "") +
+        (hasPush && !webPushSub && pushSupported ? '<button type="button" class="btn" data-a="pushon">Enable background push</button>' : "") +
+        (hasPush && webPushSub ? '<button type="button" class="btn s" data-a="pushtest">Send test push</button><button type="button" class="ib" data-a="pushoff">Disable push</button>' : "") +
+      '</div>' +
+    '</div>';
+  }
   const r = nat.rem, on = r.perm === "granted";
   return '<div class="gn2"><div class="row sp"><span>Notifications</span><b>' + (on ? "allowed" : r.perm === "denied" ? "blocked" : "not allowed yet") + '</b></div>' +
     (on ? '<div class="row sp" style="margin-top:6px"><span>Exact alarms</span><b>' + (r.exact === "granted" ? "on" : "off") + '</b></div><div class="mu" style="margin-top:6px">' + r.count + ' reminder' + (r.count == 1 ? "" : "s") + ' scheduled for the next 14 days.</div>' : "") +
     '<div class="row" style="margin-top:10px;flex-wrap:wrap">' + (on ? "" : '<button class="btn" data-a="remperm">Allow notifications</button>') + (on && r.exact !== "granted" ? '<button class="btn s" data-a="remexact">Allow exact alarms</button>' : "") + (on ? '<button class="btn s" data-a="remtest">Send a test</button>' : "") + '</div>' +
     '<label class="sw" style="margin-top:10px"><input type="checkbox" data-a="calsync"' + (nat.calEnabled() ? " checked" : "") + '> Add dates to my phone calendar</label></div>';
 }
+function urlB64ToU8(b64) {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const s = (b64 + pad).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(s);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+function pushAuthHeaders() {
+  const hdr = { "Content-Type": "application/json" };
+  try {
+    const a = JSON.parse(localStorage.getItem("sk_auth") || "null");
+    if (a && a.token) hdr.Authorization = "Bearer " + a.token;
+  } catch {}
+  return hdr;
+}
+async function pushApi(path, init = {}) {
+  const base = getServerUrl() || "";
+  const opts = Object.assign({ headers: pushAuthHeaders() }, init);
+  let res = await fetch(base + path, opts);
+  let ct = (res.headers.get("content-type") || "").toLowerCase();
+  if ((!res.ok || !ct.includes("application/json")) && path.startsWith("/api/push")) {
+    const alt = path === "/api/push/test" ? "/api/push?action=test" : "/api/push";
+    res = await fetch(base + alt, opts);
+    ct = (res.headers.get("content-type") || "").toLowerCase();
+  }
+  const data = ct.includes("application/json") ? await res.json() : null;
+  if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+  return data;
+}
+async function refreshWebPush() {
+  if (nat.isNative) return;
+  try {
+    const cfg = await pushApi("/api/push/config", { method: "GET" });
+    if (cfg && typeof cfg.enabled === "boolean") {
+      webPushCfg = { checked: true, enabled: !!(cfg.enabled || envVapidPub), publicKey: cfg.publicKey || envVapidPub };
+    }
+  } catch { webPushCfg.checked = true; }
+  try {
+    if ("serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration("./sw.js") || await navigator.serviceWorker.getRegistration();
+      if (reg && reg.pushManager) webPushSub = await reg.pushManager.getSubscription();
+    }
+  } catch {}
+  if (W.tab === "you") W.render();
+}
+A.webremtest = async () => {
+  try {
+    if (typeof Notification === "undefined") { W.toast("Notifications aren’t supported in this browser"); return; }
+    if (Notification.permission === "default") await Notification.requestPermission();
+    if (Notification.permission !== "granted") { W.toast("Allow notifications first"); W.render(); return; }
+    const title = "Reminder test · Sidekick";
+    const opts = { body: "Notifications and +5m snooze are ready.", icon: "./icons/icon-192.png", badge: "./icons/icon-192.png", tag: "sk-test", actions: [{ action: "done", title: "Done" }, { action: "snooze", title: "+5m Snooze" }] };
+    const reg = "serviceWorker" in navigator ? (await navigator.serviceWorker.getRegistration("./sw.js") || await navigator.serviceWorker.getRegistration()) : null;
+    if (reg && reg.showNotification) await reg.showNotification(title, opts);
+    else new Notification(title, { body: opts.body });
+    W.toast("Test notification triggered"); W.render();
+  } catch { W.toast("Couldn’t show test notification"); }
+};
+A.pushon = async () => {
+  try {
+    if (typeof Notification === "undefined" || !("serviceWorker" in navigator) || !("PushManager" in window)) { W.toast("Web Push isn’t supported in this browser"); return; }
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") { W.toast("Allow notifications first"); W.render(); return; }
+    if (!webPushCfg.publicKey) await refreshWebPush();
+    if (!webPushCfg.publicKey) { W.toast("Server VAPID_PUBLIC_KEY is not configured yet"); return; }
+    const reg = (await navigator.serviceWorker.getRegistration("./sw.js")) || await navigator.serviceWorker.register("./sw.js");
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToU8(webPushCfg.publicKey) });
+    const raw = sub.toJSON ? sub.toJSON() : sub;
+    await pushApi("/api/push/subscribe", { method: "POST", body: JSON.stringify({ subscription: raw, tzOffset: new Date().getTimezoneOffset() }) });
+    webPushSub = sub;
+    W.toast("Background Web Push enabled"); W.render();
+  } catch (e) { W.toast((e && e.message) || "Couldn’t enable background push"); }
+};
+A.pushoff = async () => {
+  try {
+    if (webPushSub) {
+      const ep = webPushSub.endpoint;
+      try { await webPushSub.unsubscribe(); } catch {}
+      try { await pushApi("/api/push/subscribe", { method: "DELETE", body: JSON.stringify({ endpoint: ep }) }); } catch {}
+    }
+    webPushSub = null;
+    W.toast("Background Web Push disabled"); W.render();
+  } catch { W.toast("Couldn’t disable background push"); }
+};
+A.pushtest = async () => {
+  if (!webPushSub) { W.toast("Enable background push first"); return; }
+  try {
+    const raw = webPushSub.toJSON ? webPushSub.toJSON() : webPushSub;
+    await pushApi("/api/push/test", { method: "POST", body: JSON.stringify({ subscription: raw }) });
+    W.toast("Background push sent");
+  } catch (e) { W.toast((e && e.message) || "Push test failed"); }
+};
 function aiHtml() {
   const c = aiCfg();
   const srvNote = serverAiReady() ? '<div class="chip g" style="margin-bottom:8px">Server AI enabled (no personal key needed)</div>' : "";
@@ -609,4 +726,5 @@ addEventListener("online", () => { if (sync) { sync.flush(); sync.setStatus(); }
 addEventListener("offline", () => { if (sync) sync.setStatus(); });
 nat.initNative({ onResume: () => { if (sync) { sync.flush(); sync.setStatus(); } } });
 if (fb.configured) fb.onUser(onUser); else authReady = true;
+refreshWebPush();
 W.render();

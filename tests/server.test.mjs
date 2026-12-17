@@ -1,9 +1,12 @@
 import http from "node:http";
+import crypto from "node:crypto";
 import path from "node:path";
 import { createApp } from "../server/app.js";
 import { createSync } from "../src/sync.js";
 import { extractMetadataFromHtml, isPrivateIp } from "../server/scraper.js";
+import { generateVapidKeys, encryptWebPushPayload, buildVapidAuthHeader } from "../server/push.js";
 import vercelExtractHandler from "../api/extract-url.js";
+import vercelPushHandler from "../api/push.js";
 
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL:", m); } };
@@ -82,12 +85,21 @@ function makeHttpAdapter(base, token, clientId) {
 }
 
 (async () => {
-  const { server } = createApp({
+  const testVapid = generateVapidKeys();
+  const pushDeliveries = [];
+  const { server, runPushTick } = createApp({
     dbPath: ":memory:",
     distDir: path.resolve(process.cwd(), "dist"),
     geminiApiKey: "SERVER_KEY_TEST",
+    vapidPublicKey: testVapid.publicKey,
+    vapidPrivateKey: testVapid.privateKey,
+    vapidSubject: "mailto:test@sidekick.local",
     exposeResetCode: true,
     fetchImpl: async (url, init) => {
+      if (String(url).startsWith("https://push.test/")) {
+        pushDeliveries.push({ url: String(url), headers: init.headers, body: Buffer.from(init.body) });
+        return { ok: true, status: 201 };
+      }
       if (String(url).includes("generativelanguage.googleapis.com")) {
         const body = JSON.parse(init.body);
         return {
@@ -280,6 +292,59 @@ function makeHttpAdapter(base, token, clientId) {
     ok(vEmpty.status === 400, "vercel extract-url rejects empty url");
     const vSsrf = await callVercel("POST", { url: "http://127.0.0.1:9000" });
     ok(vSsrf.status === 400 && /private/i.test(vSsrf.body.error), "vercel extract-url enforces SSRF guard");
+
+    // 11. Web Push VAPID + RFC 8291 encryption & server dispatch
+    const rcvEcdh = crypto.createECDH("prime256v1");
+    rcvEcdh.generateKeys();
+    const rcvPub = rcvEcdh.getPublicKey(null, "uncompressed");
+    const rcvAuth = crypto.randomBytes(16);
+    const clientSub = { endpoint: "https://push.test/sub/1", keys: { p256dh: rcvPub.toString("base64url"), auth: rcvAuth.toString("base64url") } };
+    const pushCipher = encryptWebPushPayload(clientSub, { title: "WebPush", body: "Alarm works!" });
+    // Decrypt independently using RFC 8291 aes128gcm receiver rules
+    const salt = pushCipher.subarray(0, 16);
+    const asPubLen = pushCipher.readUInt8(20);
+    const asPub = pushCipher.subarray(21, 21 + asPubLen);
+    const encData = pushCipher.subarray(21 + asPubLen);
+    const sharedSec = rcvEcdh.computeSecret(asPub);
+    const ikm = Buffer.from(crypto.hkdfSync("sha256", sharedSec, rcvAuth, Buffer.concat([Buffer.from("WebPush: info\0"), rcvPub, asPub]), 32));
+    const cek = Buffer.from(crypto.hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\0"), 16));
+    const nonce = Buffer.from(crypto.hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\0"), 12));
+    const dcipher = crypto.createDecipheriv("aes-128-gcm", cek, nonce);
+    dcipher.setAuthTag(encData.subarray(encData.length - 16));
+    const plainPadded = Buffer.concat([dcipher.update(encData.subarray(0, encData.length - 16)), dcipher.final()]);
+    const decrypted = JSON.parse(plainPadded.subarray(0, plainPadded.lastIndexOf(0x02)).toString("utf8"));
+    ok(decrypted.title === "WebPush" && decrypted.body === "Alarm works!", "RFC 8291 aes128gcm Web Push payload decrypts cleanly with receiver P-256 key");
+
+    const vapidHdr = buildVapidAuthHeader({ endpoint: clientSub.endpoint, publicKey: testVapid.publicKey, privateKey: testVapid.privateKey, subject: "mailto:test@sidekick.local" });
+    ok(/^vapid t=[^.]+\.[^.]+\.[^,]+, k=/.test(vapidHdr), "VAPID ES256 Authorization header well-formed");
+
+    const pCfg = await reqJson(base, "/api/push/config");
+    ok(pCfg.status === 200 && pCfg.data.enabled === true && pCfg.data.publicKey === testVapid.publicKey, "GET /api/push/config exposes VAPID public key");
+
+    const sPush = await reqJson(base, "/api/auth/signup", { method: "POST", body: { email: "push@example.com", password: "secret99" } });
+    const pSub = await reqJson(base, "/api/push/subscribe", { method: "POST", token: sPush.data.token, body: { subscription: clientSub, tzOffset: 0 } });
+    ok(pSub.status === 201 && pSub.data.ok === true, "POST /api/push/subscribe saves client subscription");
+
+    const pTest = await reqJson(base, "/api/push/test", { method: "POST", token: sPush.data.token, body: {} });
+    ok(pTest.status === 200 && pTest.data.sent === 1 && pushDeliveries.length === 1 && /^vapid t=/.test(pushDeliveries[0].headers.Authorization), "POST /api/push/test delivers encrypted Web Push");
+
+    const nowMs = Date.now();
+    await reqJson(base, "/api/sync/tasks/ptask1", { method: "PUT", token: sPush.data.token, body: { id: "ptask1", t: "Submit demo", rem: 1, remAt: nowMs - 2000, nf: 0, done: false, u: nowMs } });
+    const pushedCount = await runPushTick(nowMs);
+    ok(pushedCount === 1 && pushDeliveries.length === 2, "runPushTick delivers due reminder alert automatically in background");
+
+    // Vercel push handler (without env VAPID keys)
+    const callVercelPush = async (method, urlPath, body) => {
+      let out = "", status = 0; const hdrs = {};
+      await vercelPushHandler(
+        { method, url: urlPath, body },
+        { setHeader(k, v) { hdrs[k] = v; }, set statusCode(s) { status = s; }, get statusCode() { return status; }, end(s) { out = s || ""; } }
+      );
+      return { status, body: out ? JSON.parse(out) : null };
+    };
+    const vpCfg = await callVercelPush("GET", "/api/push?action=config");
+    const vpNoKeys = await callVercelPush("POST", "/api/push?action=test", { subscription: clientSub });
+    ok(vpCfg.status === 200 && vpNoKeys.status === 503, "vercel push handler returns config & 503 when VAPID env vars are unset");
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

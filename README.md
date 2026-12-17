@@ -16,10 +16,10 @@ Sidekick pulls scattered hackathon deadlines, daily tasks, goals, habits, notes,
 
 | Area | What Sidekick Does |
 |---|---|
-| **Today** | Natural-language quick add (`gym every weekday 6am`, `report by friday 5pm for 45m`), subtasks, drag-to-reorder, List & Timeline views, Pomodoro Focus timer, Evening review, and animated progress branch. |
-| **Dates & Teams** | Track competitions from *Interested* → *Won/Lost* with milestone-linked tasks, clash detection, start-by effort hints, submission logs, `.ics` export, URL/poster importer, and **Shared Team Competitions & Invites** (invite codes, `?invite=` links, and email invites). |
-| **Goals & Habits** | Long/short-term goals with automatic duration-based cadence nudges and milestone tracking; daily/custom/weekly habits with streaks, streak freezes, and 12-week heatmaps. |
-| **Notes** | Taped scrap-note layout with templates, checklist mode (`[ ]` / `[x]`), entity linking (competitions, goals, tasks), voice dictation, and local version history. |
+| **Today** | Unified **Dates → Today’s tasks → Goals** agenda, expandable future calendar, natural-language quick add (`+ New task`) & short-term reminders (`+ Remind me`), List & Timeline views with **overlap / tight-buffer warnings**, 1-tap **Fill gaps** auto-scheduling, persistent Pomodoro Focus timer, and Evening review. |
+| **Dates & Teams** | Track competitions & events from *Interested* → *Won/Lost* with milestone-linked tasks, clash detection, start-by effort hints, submission logs with **Snippet Vault quick-copy**, `.ics` export, URL/poster importer, and **Shared Team Competitions & Invites**. |
+| **Goals & Habits** | Long/short-term goals with duration-based notification cadences; daily/custom/weekly habits with **Exam & Travel Pause mode** (streak-safe without breaking streaks or firing nudges), streak freezes, and 12-week heatmaps. |
+| **Notes** | Google Keep-style pinned/others cards with bold header separation, grid/list layout toggle, checklist mode (`[ ]` / `[x]`), collapsible **Submission Snippet Vault** (GitHub, Live Demo, Pitch, Stack, Team, Bio), entity linking, voice dictation, and local version history. |
 | **Ask (Assistant)** | Works out of the box in **Rule-based mode** (`Plan my day`, `What’s due this week?`, start-by dates, URL scraping) and optionally upgrades with **Gemini BYOK** (with confirmation cards — never mutates data without approval). |
 | **Auth & Sync** | **Google Sign-In**, **Email/Password**, and **Guest Mode** (zero-account local-first), backed by **Firebase Auth + Cloud Firestore** or the included **Node.js + SQLite + SSE** server. |
 | **PWA & Android** | Installable offline-capable PWA (`manifest.webmanifest` + Service Worker `sw.js`), plus Capacitor 7 Android wrapper with exact local alarms (`LocalNotifications`) and a native Java home-screen widget. |
@@ -66,7 +66,8 @@ Sidekick/
 ├── .github/workflows/ci.yml   # GitHub Actions CI (Vite build + all 3 test suites)
 ├── android/                   # Capacitor 7 Android project + Java home-screen widget
 ├── api/
-│   └── extract-url.js         # Vercel Serverless Function for competition link parsing
+│   ├── extract-url.js         # Vercel Serverless Function for competition link parsing
+│   └── push.js                # Vercel Serverless Web Push config/test handler
 ├── docs/
 │   ├── SIDEKICK_APP_GUIDE.md  # Product ontology, UI state machines & business rules
 │   └── SIDEKICK_BACKEND.md    # Sync engine, reminders, widget & security reference
@@ -82,6 +83,7 @@ Sidekick/
 │   ├── db.js                  # SQLite schema & prepared queries
 │   ├── ics.js                 # Live RFC 5545 calendar feed generator
 │   ├── index.js               # Server entry point
+│   ├── push.js                # Zero-dependency VAPID + RFC 8291 Web Push sender
 │   └── scraper.js             # SSRF-guarded HTML/OpenGraph/JSON-LD date extractor
 ├── src/
 │   ├── ai.js                  # Gemini REST API client (optional BYOK)

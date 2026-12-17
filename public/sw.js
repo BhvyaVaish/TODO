@@ -1,4 +1,4 @@
-const CACHE_NAME = "sidekick-shell-v7";
+const CACHE_NAME = "sidekick-shell-v8";
 const NETWORK_FIRST_PATHS = new Set(["/app.js", "/extras.js", "/manifest.webmanifest"]);
 const PRECACHE = [
   "./",
@@ -97,5 +97,56 @@ self.addEventListener("fetch", event => {
         return cached || net;
       })
     )
+  );
+});
+
+self.addEventListener("push", event => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch {
+    payload = { title: "Reminder · Sidekick", body: event.data ? event.data.text() : "" };
+  }
+  const title = payload.title || "Reminder · Sidekick";
+  const body = payload.body || "You have a scheduled task.";
+  const taskId = payload.taskId || "";
+  const url = payload.url || "./?tab=today";
+  const options = {
+    body,
+    icon: "./icons/icon-192.png",
+    badge: "./icons/icon-192.png",
+    tag: payload.tag || (taskId ? "sk-rem-" + taskId : "sk-push"),
+    renotify: true,
+    data: { url, taskId },
+    actions: taskId ? [{ action: "done", title: "Done" }, { action: "snooze", title: "+5m Snooze" }] : []
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  const data = (event.notification && event.notification.data) || {};
+  const action = event.action || "";
+  const taskId = data.taskId || "";
+  const baseUrl = data.url || "./?tab=today";
+  const targetUrl = action && taskId
+    ? `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}notifAction=${encodeURIComponent(action)}&tid=${encodeURIComponent(taskId)}`
+    : baseUrl;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(clientList => {
+      for (const client of clientList) {
+        if ("focus" in client) {
+          client.focus();
+          if (action && taskId) {
+            client.postMessage({ type: "sk-notif-action", action, taskId });
+          }
+          return;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+    })
   );
 });

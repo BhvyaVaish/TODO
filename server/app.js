@@ -7,6 +7,7 @@ import { createAuthService, normalizeEmail, validateEmail } from "./auth.js";
 import { scrapeCompetitionUrl } from "./scraper.js";
 import { buildUserIcs } from "./ics.js";
 import { askGemini, testKey, DEFAULT_MODEL } from "../src/ai.js";
+import { getVapidConfig, sendWebPush } from "./push.js";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -67,7 +68,13 @@ export function createApp(options = {}) {
   const distDir = options.distDir || path.resolve(process.cwd(), "dist");
   const serverGeminiKey = options.geminiApiKey !== undefined ? options.geminiApiKey : (process.env.GEMINI_API_KEY || "");
   const serverGeminiModel = options.geminiModel || process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  const vapid = getVapidConfig({
+    publicKey: options.vapidPublicKey,
+    privateKey: options.vapidPrivateKey,
+    subject: options.vapidSubject
+  });
   const fetchImpl = options.fetchImpl || fetch;
+  const sentPushKeys = new Set();
 
   const db = openDb(dbPath);
   const auth = createAuthService(db);
@@ -124,6 +131,60 @@ export function createApp(options = {}) {
     }
   }, 25000);
   if (heartbeat.unref) heartbeat.unref();
+
+  async function runPushTick(nowMs = Date.now()) {
+    if (!vapid.enabled) return 0;
+    const subs = db.push.listAll();
+    if (!subs.length) return 0;
+    const byUser = new Map();
+    for (const s of subs) {
+      if (!s.user_id) continue;
+      if (!byUser.has(s.user_id)) byUser.set(s.user_id, []);
+      byUser.get(s.user_id).push(s);
+    }
+    let delivered = 0;
+    for (const [uid, userSubs] of byUser.entries()) {
+      const taskDocs = db.items.listCol(uid, "tasks").map(x => x.data).filter(t => t && !t.deleted && !t.done);
+      if (!taskDocs.length) continue;
+      for (const sub of userSubs) {
+        const localMs = nowMs - (Number(sub.tz_offset) || 0) * 60000;
+        const dObj = new Date(localMs);
+        const lDay = `${dObj.getUTCFullYear()}-${String(dObj.getUTCMonth() + 1).padStart(2, "0")}-${String(dObj.getUTCDate()).padStart(2, "0")}`;
+        const lHM = `${String(dObj.getUTCHours()).padStart(2, "0")}:${String(dObj.getUTCMinutes()).padStart(2, "0")}`;
+        for (const t of taskDocs) {
+          let key = "";
+          if (t.rem && t.remAt > 0 && nowMs >= t.remAt && nowMs - t.remAt <= 15 * 60_000 && !t.nf) {
+            key = `rem:${sub.id}:${t.id}:${t.remAt}`;
+          } else if (!t.rep && t.date === lDay && t.time && t.time === lHM) {
+            key = `tm:${sub.id}:${t.id}:${lDay}:${lHM}`;
+          }
+          if (!key || sentPushKeys.has(key)) continue;
+          sentPushKeys.add(key);
+          if (sentPushKeys.size > 5000) sentPushKeys.clear();
+          try {
+            const r = await sendWebPush(
+              { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+              {
+                title: "Reminder · Sidekick",
+                body: t.t + (t.time ? ` (${t.time})` : ""),
+                taskId: t.id,
+                url: "./?tab=today",
+                tag: "sk-rem-" + t.id
+              },
+              vapid,
+              fetchImpl
+            );
+            if (r.ok) delivered++;
+            else if (r.status === 404 || r.status === 410) db.push.removeByEndpoint(sub.endpoint);
+          } catch {}
+        }
+      }
+    }
+    return delivered;
+  }
+
+  const pushTicker = setInterval(() => { runPushTick().catch(() => {}); }, 30000);
+  if (pushTicker.unref) pushTicker.unref();
 
   function applyCors(req, res) {
     const origin = req.headers.origin;
@@ -182,6 +243,8 @@ export function createApp(options = {}) {
           mode: "self-hosted",
           version: "1.0.0",
           aiServerConfigured: !!serverGeminiKey,
+          pushConfigured: vapid.enabled,
+          vapidPublicKey: vapid.publicKey || "",
           time: Date.now()
         });
       }
@@ -524,6 +587,70 @@ export function createApp(options = {}) {
         return json(res, 200, { ok: true, reply: r });
       }
 
+      // ---- Web Push Subscriptions & Test Delivery ----
+      if (req.method === "GET" && (pathname === "/api/push/config" || pathname === "/api/push")) {
+        return json(res, 200, { enabled: vapid.enabled, publicKey: vapid.publicKey || "" });
+      }
+
+      if (req.method === "POST" && (pathname === "/api/push/subscribe" || pathname === "/api/push")) {
+        const user = auth.authenticate(bearerToken(req, url));
+        const body = await readJsonBody(req);
+        if (pathname === "/api/push" && body.action === "test") {
+          if (!vapid.enabled) return json(res, 503, { error: "Web Push requires VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY env vars." });
+          const sub = body.subscription;
+          if (!sub || !sub.endpoint || !sub.keys) return json(res, 400, { error: "Valid subscription required." });
+          const r = await sendWebPush(sub, body.payload || { title: "Sidekick Push Test", body: "Background Web Push notifications are working.", url: "./?tab=today", tag: "sk-test" }, vapid, fetchImpl);
+          return json(res, r.ok ? 200 : 502, { ok: r.ok, status: r.status });
+        }
+        const sub = body.subscription || body;
+        if (!sub || !sub.endpoint || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) {
+          return json(res, 400, { error: "Push subscription endpoint and keys are required." });
+        }
+        const saved = db.push.upsert({
+          id: "p_" + crypto.randomBytes(6).toString("hex"),
+          userId: user ? user.uid : "",
+          endpoint: String(sub.endpoint),
+          p256dh: String(sub.keys.p256dh),
+          auth: String(sub.keys.auth),
+          tzOffset: Number(body.tzOffset) || 0
+        });
+        return json(res, 201, { ok: true, id: saved.id });
+      }
+
+      if (req.method === "DELETE" && (pathname === "/api/push/subscribe" || pathname === "/api/push")) {
+        const body = await readJsonBody(req);
+        if (body.endpoint) db.push.removeByEndpoint(String(body.endpoint));
+        return json(res, 200, { ok: true });
+      }
+
+      if (req.method === "POST" && pathname === "/api/push/test") {
+        if (!vapid.enabled) return json(res, 503, { error: "VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not configured on the server." });
+        const user = auth.authenticate(bearerToken(req, url));
+        const body = await readJsonBody(req);
+        let targets = [];
+        if (body.subscription && body.subscription.endpoint && body.subscription.keys) {
+          targets = [{ endpoint: body.subscription.endpoint, p256dh: body.subscription.keys.p256dh, auth: body.subscription.keys.auth }];
+        } else if (user) {
+          targets = db.push.listForUser(user.uid);
+        } else if (body.endpoint) {
+          const found = db.push.byEndpoint(String(body.endpoint));
+          if (found) targets = [found];
+        }
+        if (!targets.length) return json(res, 400, { error: "No registered Web Push subscription found." });
+        let sent = 0;
+        for (const t of targets) {
+          const r = await sendWebPush(
+            { endpoint: t.endpoint, keys: { p256dh: t.p256dh, auth: t.auth } },
+            body.payload || { title: "Sidekick Push Test", body: "Background Web Push notifications are active.", url: "./?tab=today", tag: "sk-test" },
+            vapid,
+            fetchImpl
+          );
+          if (r.ok) sent++;
+          else if (r.status === 404 || r.status === 410) db.push.removeByEndpoint(t.endpoint);
+        }
+        return json(res, sent ? 200 : 502, { ok: sent > 0, sent });
+      }
+
       // ---- Unknown API route ----
       if (pathname.startsWith("/api/")) {
         return json(res, 404, { error: "API endpoint not found" });
@@ -539,6 +666,7 @@ export function createApp(options = {}) {
 
   server.on("close", () => {
     clearInterval(heartbeat);
+    clearInterval(pushTicker);
     for (const set of sseClients.values()) {
       for (const c of set) { try { c.res.end(); } catch {} }
     }
@@ -546,5 +674,5 @@ export function createApp(options = {}) {
     db.close();
   });
 
-  return { server, db, auth };
+  return { server, db, auth, runPushTick };
 }

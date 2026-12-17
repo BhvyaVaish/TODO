@@ -82,6 +82,18 @@ export function openDb(dbPath) {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_shared_invites_email ON shared_invites(invitee_email, status);
+
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL DEFAULT '',
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      tz_offset INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id);
   `);
 
   const stmt = {
@@ -143,7 +155,22 @@ export function openDb(dbPath) {
     listPendingInvitesForEmail: db.prepare("SELECT * FROM shared_invites WHERE invitee_email = ? AND status = 'pending' ORDER BY created_at DESC"),
     listInvitesForShared: db.prepare("SELECT id, invitee_email AS inviteeEmail, status, created_at AS createdAt FROM shared_invites WHERE shared_id = ? ORDER BY created_at DESC"),
     setInviteStatus: db.prepare("UPDATE shared_invites SET status = ? WHERE id = ?"),
-    markMatchingInvitesAccepted: db.prepare("UPDATE shared_invites SET status = 'accepted' WHERE shared_id = ? AND invitee_email = ? AND status = 'pending'")
+    markMatchingInvitesAccepted: db.prepare("UPDATE shared_invites SET status = 'accepted' WHERE shared_id = ? AND invitee_email = ? AND status = 'pending'"),
+
+    upsertPush: db.prepare(`
+      INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, tz_offset, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(endpoint) DO UPDATE SET
+        user_id = CASE WHEN excluded.user_id != '' THEN excluded.user_id ELSE push_subscriptions.user_id END,
+        p256dh = excluded.p256dh,
+        auth = excluded.auth,
+        tz_offset = excluded.tz_offset,
+        updated_at = excluded.updated_at
+    `),
+    getPushByEndpoint: db.prepare("SELECT * FROM push_subscriptions WHERE endpoint = ?"),
+    listPushForUser: db.prepare("SELECT * FROM push_subscriptions WHERE user_id = ? ORDER BY updated_at DESC"),
+    listAllPush: db.prepare("SELECT * FROM push_subscriptions ORDER BY updated_at DESC"),
+    deletePushByEndpoint: db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?")
   };
 
   function hydrateShared(row) {
@@ -262,6 +289,17 @@ export function openDb(dbPath) {
       setInviteStatus(id, status) {
         stmt.setInviteStatus.run(status, id);
       }
+    },
+    push: {
+      upsert(sub) {
+        const now = sub.now || Date.now();
+        stmt.upsertPush.run(sub.id, sub.userId || "", sub.endpoint, sub.p256dh, sub.auth, Number(sub.tzOffset) || 0, now, now);
+        return stmt.getPushByEndpoint.get(sub.endpoint);
+      },
+      byEndpoint(endpoint) { return stmt.getPushByEndpoint.get(endpoint) || null; },
+      listForUser(userId) { return stmt.listPushForUser.all(userId); },
+      listAll() { return stmt.listAllPush.all(); },
+      removeByEndpoint(endpoint) { stmt.deletePushByEndpoint.run(endpoint); }
     }
   };
 }

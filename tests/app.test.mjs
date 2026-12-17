@@ -191,6 +191,53 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   ok(ev(R, 'var r2=S.tasks.find(t=>t.t=="Check oven"); r2.nf===0 && r2.remAt>Date.now()+180000'), "Snooze +5m reschedules reminder cleanly");
   const aiRemDesc = ev(R, 'aiDescribe({name:"add_task",args:{title:"Stretch break",in_minutes:15,is_reminder:true}}).text');
   ok(/Set reminder “Stretch break” · in 15 min/.test(aiRemDesc), "AI add_task tool supports in_minutes short-term reminders");
+  // ---------- #3 Submission Snippet Vault (Notes + Dates + sync key) ----------
+  ev(R, 'tab="notes";render(1)');
+  ok(/id="vlt"/.test($(R, "app").innerHTML) && /0\/6 snippets ready/.test($(R, "app").innerHTML), "Notes renders collapsible Submission Vault");
+  ev(R, 'A.vedit()');
+  setv(R, "vlt_gh", "https://github.com/bhvya/sidekick");
+  setv(R, "vlt_demo", "https://sidekick-plan.vercel.app");
+  setv(R, "vlt_pitch", "Calm local-first hackathon copilot");
+  click(R, '[data-a="vsave"]'); await sleep(260);
+  ok(/3\/6 snippets ready/.test($(R, "app").innerHTML) && ev(R, 'S.set.vault.gh') === "https://github.com/bhvya/sidekick", "Vault saves snippets and updates Notes summary");
+  ev(R, 'var vc=newComp({name:"VaultHack"});addMs(vc,"Submission",plus(4));openComp(vc.id)');
+  ok(/Use demo link/.test($(R, "cd").innerHTML) && /Copy GitHub/.test($(R, "cd").innerHTML), "Competition submission panel shows Vault copy & autofill chips");
+  click(R, '#cd [data-a="vfill"][data-i="demo"]');
+  ok($(R, "sv3").value === "https://sidekick-plan.vercel.app", "Use demo link autofills #sv3 submission link input");
+  ev(R, 'cdClose()'); await sleep(260);
+  // ---------- #4 Habit Pause (Exam / Travel mode, no milestone badges) ----------
+  ev(R, 'S.goals=[];tab="goals";var hg=newGoal({t:"Algorithms",kind:"daily",start:plus(-10),hist:[plus(-1),plus(-2),plus(-3)]});var wkH=newGoal({t:"Mock Test",kind:"daily",start:plus(-21),hist:[plus(-10)],sched:{t:"weekly",d:[],n:1}});render(1)');
+  ok(ev(R, 'streak(S.goals[0])') === 3, "habit baseline streak is 3");
+  ok(!/milestone/i.test(ev(R, 'hcard(S.goals[0])')), "habit card has no milestone badge system");
+  ev(R, 'A.gpause(S.goals[0].id)');
+  setv(R, "gpwhy", "Semester Exams");
+  ev(R, 'document.getElementById("gpuntil").value=plus(3)');
+  click(R, '#sh [data-a="gpausego"]'); await sleep(260);
+  ok(ev(R, 'S.goals[0].paused===1 && isPausedOn(S.goals[0],td()) && !schedDueOn(S.goals[0],td()) && !hpend(S.goals[0]) && !dueG().some(g=>g.id==S.goals[0].id)'), "paused habit skips today schedule, overdue, and nudges");
+  ok(!JSON.parse(ev(R, 'JSON.stringify(planReminders(14, new Date(td()+"T06:00:00").getTime()))')).some(x=>x.key==="h:"+ev(R,'S.goals[0].id')+":"+ev(R,'td()')), "paused habit suppresses reminders for today");
+  ev(R, 'var p0=S.goals[0]; p0.hist=[plus(-5),plus(-6)]; p0.pauseFrom=plus(-4); p0.pauseUntil=plus(-1); p0.paused=1; ens(); render(1)');
+  ok(ev(R, 'S.goals[0].paused===0 && S.goals[0].pauses.length===1 && streak(S.goals[0])===2') && /class="p"/.test(ev(R, 'heat(S.goals[0])')), "auto-resumed expired pause archives interval, preserves streak (2), and marks paused heatmap cells");
+  ev(R, 'var p1=S.goals[0]; A.gpause(p1.id); document.getElementById("gpuntil").value="";');
+  click(R, '#sh [data-a="gpausego"]'); await sleep(260);
+  ok(/Paused/.test($(R, "app").innerHTML) && /data-a="gresume"/.test($(R, "app").innerHTML), "Paused habit displays Resume control");
+  click(R, '[data-a="gresume"]');
+  ok(ev(R, 'S.goals[0].paused===0'), "Resume button restores active habit cleanly");
+  // ---------- #5 Smart Gap-Filling & Overlap Warnings ----------
+  ev(R, 'S.tasks=[];S.comps=[];S.goals=[];tday="";tab="today";vw="list";var ec=newComp({name:"Hack Summit",kind:"event",time:"14:00",loc:"Auditorium"});addMs(ec,"Event",td());newTask({t:"Fixed A",time:"10:00",dur:60});newTask({t:"Overlap B",time:"10:30",dur:30});newTask({t:"Tight C",time:"13:50",dur:10});render(1)');
+  const ovHtml = $(R, "app").innerHTML;
+  ok(/class="tlw"/.test(ovHtml) && /overlap/i.test(ovHtml) && /tight buffer/i.test(ovHtml), "Today tasks detects task overlaps and tight buffer before timed Dates event");
+  ev(R, 'vw="tl";render(1)');
+  ok(/class="tlb ev"/.test($(R, "app").innerHTML) && /class="tlb.*ov"/.test($(R, "app").innerHTML), "Timeline renders Dates event block and highlights overlap blocks");
+  // Test Fill gaps deterministically on tomorrow (always starts fresh from 09:00 regardless of wall-clock test time)
+  ev(R, 'vw="list";var tmr=plus(1);A.sday(tmr);var ec2=newComp({name:"Finals",kind:"event",time:"09:30"});addMs(ec2,"Event",tmr);newTask({t:"Flex D",date:tmr,dur:30});newTask({t:"Flex E",date:tmr,dur:30});render(1)');
+  ok(/Fill gaps/.test($(R, "app").innerHTML), "Fill gaps button appears when untimed tasks have open slots");
+  click(R, '[data-a="fillday"]');
+  ok(ev(R, 'var d=S.tasks.find(t=>t.t=="Flex D"),e=S.tasks.find(t=>t.t=="Flex E"); !!d.time && !!e.time && d.time!==e.time && mins(d.time)>=mins("10:45")'), "Fill gaps schedules untimed tasks into non-overlapping slots while respecting Dates event buffer");
+  ev(R, 'A.sday("")');
+  // ---------- #6 Web Push / Reminders settings inside existing You tab (no new tab) ----------
+  ok(ev(R, 'TABS.length') === 6, "No extra tab added (6 tabs intact)");
+  ev(R, 'tab="you";render(1)');
+  ok(/Browser (&|&amp;) PWA alerts/.test($(R, "app").innerHTML) && /Background Web Push/.test($(R, "app").innerHTML), "You -> Reminders shows browser alert & Background Web Push status");
   // ---------- misc ----------
   ok(ev(R, "typeof persistLocal")==="function" && ev(R, "typeof SKH.saved")==="function", "hooks exposed");
   console.log("app tests pass", pass, "fail", fail); console.log("errors:", errs.length ? errs.slice(0, 6).join("\n") : "none"); process.exit(fail || errs.length ? 1 : 0);
