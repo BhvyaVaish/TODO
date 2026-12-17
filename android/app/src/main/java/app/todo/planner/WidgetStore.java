@@ -1,4 +1,4 @@
-package app.sidekick.planner;
+﻿package app.todo.planner;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -13,7 +13,7 @@ import org.json.JSONObject;
 
 /** Shared storage between the web app (via WidgetBridgePlugin) and the home-screen widget. */
 final class WidgetStore {
-    private static final String PREFS = "sidekick_widget";
+    private static final String PREFS = "todo_widget";
     private static final String KEY_SNAPSHOT = "snapshot";
     private static final String KEY_PENDING = "pending";
 

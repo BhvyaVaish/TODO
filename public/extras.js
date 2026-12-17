@@ -1,4 +1,4 @@
-/* Sidekick extras: reminder planner, widget snapshot, AI tool layer. Classic script; uses globals from app.js. */
+/* TODO extras: reminder planner, widget snapshot, AI tool layer. Classic script; uses globals from app.js. */
 function tod(ms){return new Date(ms).toTimeString().slice(0,5)}
 function atTime(d,hhmm){var p=hhmm.split(":"),x=dt(d);x.setHours(+p[0],+p[1],0,0);return x.getTime()}
 function goalPausedOn(g,d){if(typeof isPausedOn=="function")return isPausedOn(g,d);if(g.paused&&(!g.pauseFrom||d>=g.pauseFrom)&&(!g.pauseUntil||d<=g.pauseUntil))return true;return Array.isArray(g.pauses)&&g.pauses.some(function(p){return d>=p.f&&d<=p.u})}

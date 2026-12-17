@@ -26,7 +26,7 @@ export function generateVapidKeys() {
 export function getVapidConfig(overrides = {}) {
   const publicKey = String(overrides.publicKey ?? process.env.VAPID_PUBLIC_KEY ?? "").trim();
   const privateKey = String(overrides.privateKey ?? process.env.VAPID_PRIVATE_KEY ?? "").trim();
-  const subject = String(overrides.subject ?? process.env.VAPID_SUBJECT ?? "mailto:sidekick@localhost").trim();
+  const subject = String(overrides.subject ?? process.env.VAPID_SUBJECT ?? "mailto:todo@localhost").trim();
   return {
     enabled: !!(publicKey && privateKey),
     publicKey,
@@ -55,7 +55,7 @@ function privateKeyFromVapid(publicKeyB64u, privateKeyB64u) {
 }
 
 /** Build RFC 8292 VAPID Authorization header value for a Push endpoint. */
-export function buildVapidAuthHeader({ endpoint, publicKey, privateKey, subject = "mailto:sidekick@localhost", expSeconds = 43200 }) {
+export function buildVapidAuthHeader({ endpoint, publicKey, privateKey, subject = "mailto:todo@localhost", expSeconds = 43200 }) {
   const u = new URL(endpoint);
   const aud = `${u.protocol}//${u.host}`;
   const exp = Math.floor(Date.now() / 1000) + expSeconds;
@@ -125,7 +125,7 @@ export async function sendWebPush(subscription, payload, vapid, fetchImpl = fetc
     endpoint,
     publicKey: vapid.publicKey,
     privateKey: vapid.privateKey,
-    subject: vapid.subject || "mailto:sidekick@localhost"
+    subject: vapid.subject || "mailto:todo@localhost"
   });
 
   const res = await fetchImpl(endpoint, {

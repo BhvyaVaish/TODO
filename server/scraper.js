@@ -207,7 +207,7 @@ export async function scrapeCompetitionUrl(rawUrl, options = {}) {
         redirect: "manual",
         signal: ac.signal,
         headers: {
-          "User-Agent": "SidekickPlanner/1.0 (+https://sidekick.local)",
+          "User-Agent": "TodoPlanner/1.0 (+https://todo.local)",
           "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"
         }
       });

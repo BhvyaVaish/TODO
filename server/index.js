@@ -7,14 +7,14 @@ const root = path.resolve(here, "..");
 
 const port = Number(process.env.PORT || 3000);
 const host = process.env.HOST || "0.0.0.0";
-const dbPath = process.env.SIDEKICK_DB_PATH || path.join(here, "data", "sidekick.db");
+const dbPath = process.env.TODO_DB_PATH || path.join(here, "data", "todo.db");
 const distDir = path.join(root, "dist");
 
 const { server } = createApp({ dbPath, distDir });
 
 server.listen(port, host, () => {
   const shownHost = host === "0.0.0.0" ? "localhost" : host;
-  console.log(`Sidekick server running at http://${shownHost}:${port}`);
+  console.log(`TODO server running at http://${shownHost}:${port}`);
   console.log(`SQLite database: ${dbPath}`);
 });
 

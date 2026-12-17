@@ -49,7 +49,7 @@ export default async function handler(req, res) {
           return sendJson(res, 400, { error: "Valid PushSubscription is required." });
         }
         const payload = body.payload || {
-          title: "Sidekick Push Test",
+          title: "TODO Push Test",
           body: "Background Web Push notifications are active.",
           url: "./?tab=today",
           tag: "sk-test"

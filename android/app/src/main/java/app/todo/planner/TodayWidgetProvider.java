@@ -1,4 +1,4 @@
-package app.sidekick.planner;
+﻿package app.todo.planner;
 
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
@@ -11,7 +11,7 @@ import android.os.Build;
 import android.widget.RemoteViews;
 
 public class TodayWidgetProvider extends AppWidgetProvider {
-    public static final String ACTION_TOGGLE = "app.sidekick.planner.WIDGET_TOGGLE";
+    public static final String ACTION_TOGGLE = "app.todo.planner.WIDGET_TOGGLE";
 
     @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {

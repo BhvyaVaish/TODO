@@ -47,7 +47,7 @@
         android:layout_height="0dp"
         android:layout_weight="1"
         android:gravity="center"
-        android:text="Nothing planned today.\nTap to open Sidekick."
+        android:text="Nothing planned today.\nTap to open TODO."
         android:textColor="#5F6F61"
         android:textSize="14sp" />
 </LinearLayout>

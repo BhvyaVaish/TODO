@@ -64,7 +64,7 @@ function bearerToken(req, url) {
 }
 
 export function createApp(options = {}) {
-  const dbPath = options.dbPath || process.env.SIDEKICK_DB_PATH || path.resolve(process.cwd(), "server/data/sidekick.db");
+  const dbPath = options.dbPath || process.env.TODO_DB_PATH || path.resolve(process.cwd(), "server/data/todo.db");
   const distDir = options.distDir || path.resolve(process.cwd(), "dist");
   const serverGeminiKey = options.geminiApiKey !== undefined ? options.geminiApiKey : (process.env.GEMINI_API_KEY || "");
   const serverGeminiModel = options.geminiModel || process.env.GEMINI_MODEL || DEFAULT_MODEL;
@@ -165,11 +165,11 @@ export function createApp(options = {}) {
             const r = await sendWebPush(
               { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
               {
-                title: "Reminder · Sidekick",
+                title: "Reminder · TODO",
                 body: t.t + (t.time ? ` (${t.time})` : ""),
                 taskId: t.id,
                 url: "./?tab=today",
-                tag: "sk-rem-" + t.id
+                tag: "todo-rem-" + t.id
               },
               vapid,
               fetchImpl
@@ -327,7 +327,7 @@ export function createApp(options = {}) {
         const icsText = buildUserIcs(db.items.listActiveAll(userRow.id));
         res.writeHead(200, {
           "Content-Type": "text/calendar; charset=utf-8",
-          "Content-Disposition": 'inline; filename="sidekick.ics"',
+          "Content-Disposition": 'inline; filename="todo.ics"',
           "Cache-Control": "no-cache"
         });
         return res.end(icsText);
@@ -599,7 +599,7 @@ export function createApp(options = {}) {
           if (!vapid.enabled) return json(res, 503, { error: "Web Push requires VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY env vars." });
           const sub = body.subscription;
           if (!sub || !sub.endpoint || !sub.keys) return json(res, 400, { error: "Valid subscription required." });
-          const r = await sendWebPush(sub, body.payload || { title: "Sidekick Push Test", body: "Background Web Push notifications are working.", url: "./?tab=today", tag: "sk-test" }, vapid, fetchImpl);
+          const r = await sendWebPush(sub, body.payload || { title: "TODO Push Test", body: "Background Web Push notifications are working.", url: "./?tab=today", tag: "todo-test" }, vapid, fetchImpl);
           return json(res, r.ok ? 200 : 502, { ok: r.ok, status: r.status });
         }
         const sub = body.subscription || body;
@@ -641,7 +641,7 @@ export function createApp(options = {}) {
         for (const t of targets) {
           const r = await sendWebPush(
             { endpoint: t.endpoint, keys: { p256dh: t.p256dh, auth: t.auth } },
-            body.payload || { title: "Sidekick Push Test", body: "Background Web Push notifications are active.", url: "./?tab=today", tag: "sk-test" },
+            body.payload || { title: "TODO Push Test", body: "Background Web Push notifications are active.", url: "./?tab=today", tag: "todo-test" },
             vapid,
             fetchImpl
           );

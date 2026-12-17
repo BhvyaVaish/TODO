@@ -1,4 +1,4 @@
-package app.sidekick.planner;
+﻿package app.todo.planner;
 
 import android.content.Context;
 import android.content.Intent;

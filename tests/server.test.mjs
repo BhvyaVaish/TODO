@@ -95,7 +95,7 @@ function makeHttpAdapter(base, token, clientId) {
     geminiApiKey: "SERVER_KEY_TEST",
     vapidPublicKey: testVapid.publicKey,
     vapidPrivateKey: testVapid.privateKey,
-    vapidSubject: "mailto:test@sidekick.local",
+    vapidSubject: "mailto:test@todo.local",
     exposeResetCode: true,
     fetchImpl: async (url, init) => {
       if (String(url).startsWith("https://push.test/")) {
@@ -139,10 +139,10 @@ function makeHttpAdapter(base, token, clientId) {
     const h = await reqJson(base, "/api/health");
     ok(h.status === 200 && h.data.ok === true && h.data.aiServerConfigured === true, "health endpoint reports server ready + AI configured");
     const idxRes = await fetch(base + "/");
-    ok(idxRes.status === 200 && (await idxRes.text()).includes("<title>Sidekick</title>"), "serves built dist/index.html");
+    ok(idxRes.status === 200 && (await idxRes.text()).includes("<title>TODO</title>"), "serves built dist/index.html");
     const manRes = await fetch(base + "/manifest.webmanifest");
     const manJson = await manRes.json();
-    ok(manRes.status === 200 && manJson.short_name === "Sidekick" && manJson.icons.some(i => i.sizes === "192x192") && manJson.icons.some(i => i.sizes === "512x512"), "serves valid PWA manifest with 192 & 512 icons");
+    ok(manRes.status === 200 && manJson.short_name === "TODO" && manJson.icons.some(i => i.sizes === "192x192") && manJson.icons.some(i => i.sizes === "512x512"), "serves valid PWA manifest with 192 & 512 icons");
     const swRes = await fetch(base + "/sw.js");
     ok(swRes.status === 200 && (swRes.headers.get("cache-control") || "").includes("no-cache"), "serves PWA service worker with no-cache");
     const icRes = await fetch(base + "/icons/icon-192.png");
@@ -317,7 +317,7 @@ function makeHttpAdapter(base, token, clientId) {
     const decrypted = JSON.parse(plainPadded.subarray(0, plainPadded.lastIndexOf(0x02)).toString("utf8"));
     ok(decrypted.title === "WebPush" && decrypted.body === "Alarm works!", "RFC 8291 aes128gcm Web Push payload decrypts cleanly with receiver P-256 key");
 
-    const vapidHdr = buildVapidAuthHeader({ endpoint: clientSub.endpoint, publicKey: testVapid.publicKey, privateKey: testVapid.privateKey, subject: "mailto:test@sidekick.local" });
+    const vapidHdr = buildVapidAuthHeader({ endpoint: clientSub.endpoint, publicKey: testVapid.publicKey, privateKey: testVapid.privateKey, subject: "mailto:test@todo.local" });
     ok(/^vapid t=[^.]+\.[^.]+\.[^,]+, k=/.test(vapidHdr), "VAPID ES256 Authorization header well-formed");
 
     const pCfg = await reqJson(base, "/api/push/config");
@@ -357,7 +357,7 @@ function makeHttpAdapter(base, token, clientId) {
       if (m === "GET" && u.pathname.endsWith("/events")) {
         const priv = u.searchParams.get("privateExtendedProperty");
         let items = Array.from(fakeStore.values());
-        if (priv === "skSource=sidekick") items = items.filter(x => x.extendedProperties?.private?.skSource === "sidekick");
+        if (priv === "todoSource=todo") items = items.filter(x => x.extendedProperties?.private?.todoSource === "todo");
         return { ok: true, status: 200, json: async () => ({ items }) };
       }
       if (m === "POST" && u.pathname.endsWith("/events")) {
@@ -392,14 +392,14 @@ function makeHttpAdapter(base, token, clientId) {
     const gc1 = await syncGoogleCalendar({ S: S_gc, token: "TOK_GC", map: {}, pull: true, timeZone: "Asia/Kolkata", fetchImpl: gcalFetch, now: () => 500 });
     ok(gc1.pushed === 3 && fakeStore.size === 3 && fakeStore.get(gcalEventIdForKey("t:gt1")).start.dateTime === "2030-05-10T14:00:00", "pushes timed task, milestone, and goal to Google Calendar");
 
-    // Simulate editing task directly inside Google Calendar -> pulled back into Sidekick
+    // Simulate editing task directly inside Google Calendar -> pulled back into TODO
     const gidT1 = gcalEventIdForKey("t:gt1");
     fakeStore.set(gidT1, Object.assign({}, fakeStore.get(gidT1), {
       start: { dateTime: "2030-05-11T16:30:00", timeZone: "Asia/Kolkata" },
       end: { dateTime: "2030-05-11T17:30:00", timeZone: "Asia/Kolkata" },
       updated: "2030-05-01T11:00:00Z"
     }));
-    // Also add an external Google Calendar meeting -> imported into Sidekick tasks
+    // Also add an external Google Calendar meeting -> imported into TODO tasks
     fakeStore.set("ext_meet_1", {
       id: "ext_meet_1",
       summary: "Mentor Call",
@@ -409,13 +409,13 @@ function makeHttpAdapter(base, token, clientId) {
       hangoutLink: "https://meet.google.com/abc-def"
     });
     const gc2 = await syncGoogleCalendar({ S: S_gc, token: "TOK_GC", map: gc1.map, pull: true, importMeetings: true, timeZone: "Asia/Kolkata", fetchImpl: gcalFetch, now: () => 600 });
-    ok(gc2.localChanged === true && S_gc.tasks[0].date === "2030-05-11" && S_gc.tasks[0].time === "16:30", "pulls rescheduled event date/time from Google Calendar back into Sidekick");
-    ok(S_gc.tasks.some(t => t.gcalExtId === "ext_meet_1" && t.t === "Mentor Call" && t.time === "11:00"), "imports external Google Calendar meetings into Sidekick");
+    ok(gc2.localChanged === true && S_gc.tasks[0].date === "2030-05-11" && S_gc.tasks[0].time === "16:30", "pulls rescheduled event date/time from Google Calendar back into TODO");
+    ok(S_gc.tasks.some(t => t.gcalExtId === "ext_meet_1" && t.t === "Mentor Call" && t.time === "11:00"), "imports external Google Calendar meetings into TODO");
 
-    // Mark task done in Sidekick -> deletes event from Google Calendar
+    // Mark task done in TODO -> deletes event from Google Calendar
     S_gc.tasks[0].done = true;
     const gc3 = await syncGoogleCalendar({ S: S_gc, token: "TOK_GC", map: gc2.map, pull: false, timeZone: "Asia/Kolkata", fetchImpl: gcalFetch, now: () => 700 });
-    ok(gc3.deleted === 1 && !fakeStore.has(gidT1), "completing task in Sidekick deletes event from Google Calendar");
+    ok(gc3.deleted === 1 && !fakeStore.has(gidT1), "completing task in TODO deletes event from Google Calendar");
 
     ok(/Calendar API/i.test(formatGcalError({ status: 403, message: "Calendar API has not been used" })) && /expired/i.test(formatGcalError({ status: 401, message: "Invalid" })), "formats Google Calendar API errors clearly");
 

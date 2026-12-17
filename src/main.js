@@ -107,7 +107,7 @@ addEventListener("beforeinstallprompt", e => {
 addEventListener("appinstalled", () => {
   pwaPrompt = null;
   pwaInstalled = true;
-  W.toast("Sidekick installed");
+  W.toast("TODO installed");
   W.render();
 });
 A.pwainstall = async () => {
@@ -307,7 +307,7 @@ function chrome() {
 const GOOGLE_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.6-2.5C16.8 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.8 9.1-9.2 0-.6-.1-1.1-.2-1.6H12z"/></svg>';
 function gateHtml(keepE, keepP) {
   if (auReset) {
-    return '<div class="aub"><div class="brand" style="font-size:40px">Sidekick</div><div class="mu" style="margin:4px 0 16px">Reset your password.</div>' +
+    return '<div class="aub"><div class="brand" style="font-size:40px">TODO</div><div class="mu" style="margin:4px 0 16px">Reset your password.</div>' +
       (auInfo ? '<div class="sg" style="background:color-mix(in srgb,var(--sg) 22%,transparent);border-left-color:var(--sg)">' + W.esc(auInfo) + '</div>' : "") +
       '<div class="fld"><label>Reset code</label><input id="au_rc" value="' + W.esc(auResetCode) + '" placeholder="Paste reset code"></div>' +
       '<div class="fld"><label>New password</label><input id="au_np" type="password" autocomplete="new-password" placeholder="At least 6 characters"></div>' +
@@ -315,7 +315,7 @@ function gateHtml(keepE, keepP) {
       '<button class="btn" data-a="auresetok" style="width:100%;margin-top:6px">' + (busy ? "Please wait…" : "Set new password") + '</button>' +
       '<div class="row" style="justify-content:center;margin-top:14px"><button class="chip" data-a="auresetback">back to sign in</button></div></div>';
   }
-  return '<div class="aub"><div class="brand" style="font-size:40px">Sidekick</div><div class="mu" style="margin:4px 0 16px">Your planner, synced across your devices.</div>' +
+  return '<div class="aub"><div class="brand" style="font-size:40px">TODO</div><div class="mu" style="margin:4px 0 16px">Your planner, synced across your devices.</div>' +
     (pendingInviteCode ? '<div class="sg" style="background:color-mix(in srgb,var(--sg) 22%,transparent);border-left-color:var(--sg)">Sign in to join team competition <b>' + W.esc(pendingInviteCode) + '</b>.</div>' : "") +
     '<button class="gbtn" data-a="augoogle">' + GOOGLE_SVG + '<span>Continue with Google</span></button>' +
     '<div class="auor">or use email</div>' +
@@ -611,20 +611,20 @@ A.aitest = async () => {
 function serverCfgHtml() {
   if (fb.mode !== "server") return "";
   if (!nat.isNative && !getServerUrl()) return "";
-  return '<div class="fld" style="margin-top:10px"><label>Backend server URL</label><div class="row"><input id="srv_url" value="' + W.esc(getServerUrl()) + '" placeholder="https://your-sidekick-server"><button class="btn s" data-a="srvsave">Save</button></div></div>';
+  return '<div class="fld" style="margin-top:10px"><label>Backend server URL</label><div class="row"><input id="srv_url" value="' + W.esc(getServerUrl()) + '" placeholder="https://your-todo-server"><button class="btn s" data-a="srvsave">Save</button></div></div>';
 }
 function pwaHtml() {
   if (nat.isNative) return "";
   if (pwaInstalled) return '<div class="gn2"><div class="row sp"><span>App mode</span><b>Installed (PWA)</b></div><div class="mu">Offline shell caching is active.</div></div>';
-  if (pwaPrompt) return '<div class="gn2"><b>Install Sidekick as an app</b><div class="mu" style="margin:4px 0 8px">Works offline on your desktop or phone home screen.</div><button class="btn s" data-a="pwainstall">Install Sidekick</button></div>';
+  if (pwaPrompt) return '<div class="gn2"><b>Install TODO as an app</b><div class="mu" style="margin:4px 0 8px">Works offline on your desktop or phone home screen.</div><button class="btn s" data-a="pwainstall">Install TODO</button></div>';
   const ios = typeof navigator !== "undefined" && /iphone|ipad|ipod/i.test(navigator.userAgent || "");
   if (ios) return '<div class="gn2"><b>Add to Home Screen</b><div class="mu">Tap Safari’s Share button, then choose “Add to Home Screen”.</div></div>';
   return '<div class="gn2"><div class="row sp"><span>Web app (PWA)</span><b>Offline-ready</b></div><div class="mu">Install anytime from your browser’s address bar or menu.</div></div>';
 }
 function accountHtml() {
   if (!fb.configured) {
-    return '<div class="gn2"><b>Sync isn’t connected yet</b><div class="mu">Start the Sidekick backend server, enter a server URL below, or add Firebase keys in <code>src/firebase-config.js</code>.</div>' +
-      '<div class="fld" style="margin-top:10px"><label>Backend server URL</label><div class="row"><input id="srv_url" value="' + W.esc(getServerUrl()) + '" placeholder="https://your-sidekick-server"><button class="btn s" data-a="srvsave">Save</button></div></div></div>';
+    return '<div class="gn2"><b>Sync isn’t connected yet</b><div class="mu">Start the TODO backend server, enter a server URL below, or add Firebase keys in <code>src/firebase-config.js</code>.</div>' +
+      '<div class="fld" style="margin-top:10px"><label>Backend server URL</label><div class="row"><input id="srv_url" value="' + W.esc(getServerUrl()) + '" placeholder="https://your-todo-server"><button class="btn s" data-a="srvsave">Save</button></div></div></div>';
   }
   if (user) {
     const calUrl = fb.calendarFeedUrl ? fb.calendarFeedUrl() : "";
@@ -642,7 +642,7 @@ function accountHtml() {
       serverCfgHtml() +
       '</div>';
   }
-  return '<div class="gn2"><b>Using Sidekick without an account (Guest)</b><div class="mu">Your data stays on this device only.</div><button class="btn" data-a="aushow" style="margin-top:10px">Sign in or create account</button>' + serverCfgHtml() + '</div>';
+  return '<div class="gn2"><b>Using TODO without an account (Guest)</b><div class="mu">Your data stays on this device only.</div><button class="btn" data-a="aushow" style="margin-top:10px">Sign in or create account</button>' + serverCfgHtml() + '</div>';
 }
 function remHtml() {
   if (!nat.isNative) {
@@ -657,8 +657,8 @@ function remHtml() {
         (webPushSub
           ? "Subscribed for background Web Push alerts (with Done / +5m actions)."
           : pushSupported
-            ? "Enable background Web Push to receive scheduled task alerts even when Sidekick is closed."
-            : "In-app &amp; Service Worker notifications alert while Sidekick is open. Add VAPID keys on your server for closed-tab Web Push.") +
+            ? "Enable background Web Push to receive scheduled task alerts even when TODO is closed."
+            : "In-app &amp; Service Worker notifications alert while TODO is open. Add VAPID keys on your server for closed-tab Web Push.") +
       '</div>' +
       '<div class="row" style="margin-top:10px;flex-wrap:wrap">' +
         (perm === "default" ? '<button type="button" class="btn" data-a="gnotif">Allow notifications</button>' : "") +
@@ -725,7 +725,7 @@ A.webremtest = async () => {
     if (typeof Notification === "undefined") { W.toast("Notifications aren’t supported in this browser"); return; }
     if (Notification.permission === "default") await Notification.requestPermission();
     if (Notification.permission !== "granted") { W.toast("Allow notifications first"); W.render(); return; }
-    const title = "Reminder test · Sidekick";
+    const title = "Reminder test · TODO";
     const opts = { body: "Notifications and +5m snooze are ready.", icon: "./icons/icon-192.png", badge: "./icons/icon-192.png", tag: "sk-test", actions: [{ action: "done", title: "Done" }, { action: "snooze", title: "+5m Snooze" }] };
     const reg = "serviceWorker" in navigator ? (await navigator.serviceWorker.getRegistration("./sw.js") || await navigator.serviceWorker.getRegistration()) : null;
     if (reg && reg.showNotification) await reg.showNotification(title, opts);
@@ -787,8 +787,8 @@ function gcalHtml() {
     (calUrl ? '<div class="row" style="margin-top:8px;flex-wrap:wrap"><button type="button" class="chip" data-a="copycal">copy live .ics feed URL</button></div>' : "") +
     '<details style="margin-top:10px"><summary>How real-time sync works &amp; setup</summary>' +
       '<div class="mu" style="margin-top:6px;line-height:1.55">' +
-        '<b>1. Instant sync:</b> Every task, date, or edit in Sidekick pushes directly to Google Calendar in ~1 second. Changes or cancellations made inside Google Calendar pull back every 30s and when you return to the tab.<br>' +
-        '<b>2. One-time Google Cloud check:</b> If Google blocks access, open Google Cloud Console (<code>sidekick-887a2</code>), enable <b>Google Calendar API</b>, and add your Gmail under <b>OAuth consent screen → Test users</b>.' +
+        '<b>1. Instant sync:</b> Every task, date, or edit in TODO pushes directly to Google Calendar in ~1 second. Changes or cancellations made inside Google Calendar pull back every 30s and when you return to the tab.<br>' +
+        '<b>2. One-time Google Cloud check:</b> If Google blocks access, open Google Cloud Console for your Firebase project, enable <b>Google Calendar API</b>, and add your Gmail under <b>OAuth consent screen → Test users</b>.' +
       '</div>' +
     '</details>' +
   '</div>';

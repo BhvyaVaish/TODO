@@ -1,9 +1,9 @@
 {
-  "appId": "app.sidekick.planner",
-  "appName": "Sidekick",
+  "appId": "app.todo.planner",
+  "appName": "TODO",
   "webDir": "dist",
   "server": { "androidScheme": "https" },
   "plugins": {
-    "LocalNotifications": { "smallIcon": "ic_stat_sidekick", "iconColor": "#789575" }
+    "LocalNotifications": { "smallIcon": "ic_stat_todo", "iconColor": "#789575" }
   }
 }

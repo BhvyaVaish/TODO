@@ -26,7 +26,7 @@ export function buildUserIcs(items) {
       for (const m of d.ms) {
         if (!m || !m.date || !/^\d{4}-\d{2}-\d{2}$/.test(m.date) || m.done) continue;
         events.push({
-          uid: `m-${m.id}@sidekick`,
+          uid: `m-${m.id}@todo`,
           date: m.date,
           time: d.time || "",
           dur: 60,
@@ -37,7 +37,7 @@ export function buildUserIcs(items) {
       }
     } else if (row.col === "tasks" && !d.rep && !d.mid && !d.done && !d.gcalExtId && d.date && /^\d{4}-\d{2}-\d{2}$/.test(d.date)) {
       events.push({
-        uid: `t-${d.id}@sidekick`,
+        uid: `t-${d.id}@todo`,
         date: d.date,
         time: d.time || "",
         dur: d.dur || 30,
@@ -48,7 +48,7 @@ export function buildUserIcs(items) {
       const done = Array.isArray(d.ms) && d.ms.length ? d.ms.every(m => m.done) : (d.prog || 0) >= 100;
       if (!done) {
         events.push({
-          uid: `g-${d.id}@sidekick`,
+          uid: `g-${d.id}@todo`,
           date: d.due,
           time: d.time || "",
           dur: 30,
@@ -63,9 +63,9 @@ export function buildUserIcs(items) {
   const lines = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
-    "PRODID:-//Sidekick//Planner//EN",
+    "PRODID:-//TODO//Planner//EN",
     "CALSCALE:GREGORIAN",
-    "X-WR-CALNAME:Sidekick Schedule",
+    "X-WR-CALNAME:TODO Schedule",
     "X-PUBLISHED-TTL:PT5M",
     "REFRESH-INTERVAL;VALUE=DURATION:PT5M"
   ];
@@ -84,7 +84,7 @@ export function buildUserIcs(items) {
       "BEGIN:VALARM",
       ev.time ? "TRIGGER:-PT15M" : "TRIGGER:-P1D",
       "ACTION:DISPLAY",
-      "DESCRIPTION:Sidekick reminder",
+      "DESCRIPTION:TODO reminder",
       "END:VALARM",
       "END:VEVENT"
     );

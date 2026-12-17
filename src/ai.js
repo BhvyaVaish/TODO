@@ -2,7 +2,7 @@ const BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
 export const DEFAULT_MODEL = "gemini-flash-latest";
 
 function sys(context) {
-  return "You are Sidekick, the assistant inside a personal planner app used by a student who tracks competitions, tasks, goals, habits and notes.\n" +
+  return "You are TODO, the assistant inside a personal planner app used by a student who tracks competitions, tasks, goals, habits and notes.\n" +
     "Be brief and friendly. Use the tools whenever the user asks you to add, change or complete something. The user confirms every action before it happens, so describe what you propose, never claim it is already done.\n" +
     "Dates must be YYYY-MM-DD and times HH:MM (24-hour). Work out relative dates (tomorrow, next Friday) from today's date below. If a needed detail is missing, ask one short question instead of guessing.\n" +
     "For short-term reminders ('remind me in 10 minutes', 'in an hour', 'remind me at 9'), call add_task with in_minutes for relative offsets or compute the next upcoming 24h time (today or tomorrow if already past) with is_reminder: true.\n" +

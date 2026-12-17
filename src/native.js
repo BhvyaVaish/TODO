@@ -6,7 +6,7 @@ import { hash } from "./sync.js";
 export const isNative = Capacitor.isNativePlatform();
 const WidgetBridge = registerPlugin("WidgetBridge");
 const Calendar = registerPlugin("CapacitorCalendar"); // optional add-on plugin (see README.md)
-const CH = "sidekick";
+const CH = "todo";
 export const rem = { perm: "unknown", exact: "unknown", count: 0, cal: false };
 let timer = null;
 
@@ -22,7 +22,7 @@ export async function refreshRem() {
 export async function requestPerm() { const r = await LocalNotifications.requestPermissions(); rem.perm = r.display; return r.display; }
 export async function openExact() { try { await LocalNotifications.changeExactNotificationSetting(); } catch (e) {} }
 export async function testNotification() {
-  await LocalNotifications.schedule({ notifications: [{ id: 2147483001, title: "Sidekick test", body: "Reminders are working.", channelId: CH, schedule: { at: new Date(Date.now() + 10000), allowWhileIdle: true } }] });
+  await LocalNotifications.schedule({ notifications: [{ id: 2147483001, title: "TODO test", body: "Reminders are working.", channelId: CH, schedule: { at: new Date(Date.now() + 10000), allowWhileIdle: true } }] });
 }
 export async function reschedule() {
   if (!isNative || !window.S) return;
@@ -67,7 +67,7 @@ export async function calendarSync(plugin) {
   for (const k of Object.keys(map)) { const w = want[k]; if (!w || w.date !== map[k].date || w.title !== map[k].title) { try { await P.deleteEvent({ id: map[k].id }); } catch (e) {} delete map[k]; } }
   for (const k of Object.keys(want)) {
     if (map[k]) continue; const w = want[k], start = new Date(w.date + "T00:00:00").getTime();
-    const r = await P.createEvent({ title: w.title, startDate: start, endDate: start + day, isAllDay: true, alerts: [-1440, -60], description: "Added by Sidekick" });
+    const r = await P.createEvent({ title: w.title, startDate: start, endDate: start + day, isAllDay: true, alerts: [-1440, -60], description: "Added by TODO" });
     if (r && r.id) map[k] = { id: r.id, date: w.date, title: w.title };
   }
   localStorage.setItem(CAL_KEY, JSON.stringify(map));
@@ -81,7 +81,7 @@ export async function takeWidgetPending() {
 }
 export async function initNative(hooks) {
   if (!isNative) return;
-  try { await LocalNotifications.createChannel({ id: CH, name: "Sidekick reminders", description: "Task, goal, habit and deadline reminders", importance: 4, visibility: 1, vibration: true }); } catch (e) {}
+  try { await LocalNotifications.createChannel({ id: CH, name: "TODO reminders", description: "Task, goal, habit and deadline reminders", importance: 4, visibility: 1, vibration: true }); } catch (e) {}
   await takeWidgetPending(); await refreshRem(); await reschedule();
   App.addListener("resume", async () => { await takeWidgetPending(); hooks.onResume && hooks.onResume(); await refreshRem(); scheduleSoon(); window.render(); });
   LocalNotifications.addListener("localNotificationActionPerformed", ev => {

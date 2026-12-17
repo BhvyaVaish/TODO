@@ -195,15 +195,15 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   ev(R, 'tab="notes";render(1)');
   ok(/id="vlt"/.test($(R, "app").innerHTML) && /0\/6 snippets ready/.test($(R, "app").innerHTML), "Notes renders collapsible Submission Vault");
   ev(R, 'A.vedit()');
-  setv(R, "vlt_gh", "https://github.com/bhvya/sidekick");
-  setv(R, "vlt_demo", "https://sidekick-plan.vercel.app");
+  setv(R, "vlt_gh", "https://github.com/bhvya/todo");
+  setv(R, "vlt_demo", "https://todo-plan.vercel.app");
   setv(R, "vlt_pitch", "Calm local-first hackathon copilot");
   click(R, '[data-a="vsave"]'); await sleep(260);
-  ok(/3\/6 snippets ready/.test($(R, "app").innerHTML) && ev(R, 'S.set.vault.gh') === "https://github.com/bhvya/sidekick", "Vault saves snippets and updates Notes summary");
+  ok(/3\/6 snippets ready/.test($(R, "app").innerHTML) && ev(R, 'S.set.vault.gh') === "https://github.com/bhvya/todo", "Vault saves snippets and updates Notes summary");
   ev(R, 'var vc=newComp({name:"VaultHack"});addMs(vc,"Submission",plus(4));openComp(vc.id)');
   ok(/Use demo link/.test($(R, "cd").innerHTML) && /Copy GitHub/.test($(R, "cd").innerHTML), "Competition submission panel shows Vault copy & autofill chips");
   click(R, '#cd [data-a="vfill"][data-i="demo"]');
-  ok($(R, "sv3").value === "https://sidekick-plan.vercel.app", "Use demo link autofills #sv3 submission link input");
+  ok($(R, "sv3").value === "https://todo-plan.vercel.app", "Use demo link autofills #sv3 submission link input");
   ev(R, 'cdClose()'); await sleep(260);
   // ---------- #4 Habit Pause (Exam / Travel mode, no milestone badges) ----------
   ev(R, 'S.goals=[];tab="goals";var hg=newGoal({t:"Algorithms",kind:"daily",start:plus(-10),hist:[plus(-1),plus(-2),plus(-3)]});var wkH=newGoal({t:"Mock Test",kind:"daily",start:plus(-21),hist:[plus(-10)],sched:{t:"weekly",d:[],n:1}});render(1)');
@@ -250,7 +250,7 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   };
   ev(R, 'S.tasks=[];S.comps=[];S.goals=[];newTask({t:"Live GCal Task",date:td(),time:"15:00",dur:30});SKH.gcal.setToken({accessToken:"GC_TOK",expiresAt:Date.now()+600000,email:"u@gmail.com"});');
   await ev(R, 'SKH.gcal.sync({pull:true})');
-  ok(gcalApiCalls.some(c => c.method === "POST" && /calendars\/primary\/events/.test(c.url) && c.body.summary === "Live GCal Task"), "SKH.gcal.sync pushes Sidekick tasks directly to Google Calendar API");
+  ok(gcalApiCalls.some(c => c.method === "POST" && /calendars\/primary\/events/.test(c.url) && c.body.summary === "Live GCal Task"), "SKH.gcal.sync pushes TODO tasks directly to Google Calendar API");
   ok(/Connected/.test($(R, "app").innerHTML) && /u@gmail\.com/.test($(R, "app").innerHTML), "You tab updates to Connected with synced count and user email");
   // ---------- misc ----------
   ok(ev(R, "typeof persistLocal")==="function" && ev(R, "typeof SKH.saved")==="function", "hooks exposed");

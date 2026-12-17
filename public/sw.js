@@ -1,4 +1,4 @@
-const CACHE_NAME = "sidekick-shell-v9";
+const CACHE_NAME = "todo-shell-v1";
 const NETWORK_FIRST_PATHS = new Set(["/app.js", "/extras.js", "/manifest.webmanifest"]);
 const PRECACHE = [
   "./",
@@ -105,9 +105,9 @@ self.addEventListener("push", event => {
   try {
     payload = event.data ? event.data.json() : {};
   } catch {
-    payload = { title: "Reminder · Sidekick", body: event.data ? event.data.text() : "" };
+    payload = { title: "Reminder · TODO", body: event.data ? event.data.text() : "" };
   }
-  const title = payload.title || "Reminder · Sidekick";
+  const title = payload.title || "Reminder · TODO";
   const body = payload.body || "You have a scheduled task.";
   const taskId = payload.taskId || "";
   const url = payload.url || "./?tab=today";
@@ -115,7 +115,7 @@ self.addEventListener("push", event => {
     body,
     icon: "./icons/icon-192.png",
     badge: "./icons/icon-192.png",
-    tag: payload.tag || (taskId ? "sk-rem-" + taskId : "sk-push"),
+    tag: payload.tag || (taskId ? "todo-rem-" + taskId : "todo-push"),
     renotify: true,
     data: { url, taskId },
     actions: taskId ? [{ action: "done", title: "Done" }, { action: "snooze", title: "+5m Snooze" }] : []

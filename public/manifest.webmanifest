@@ -1,6 +1,6 @@
 {
-  "name": "Sidekick — Competition & Daily Planner",
-  "short_name": "Sidekick",
+  "name": "TODO — Competition & Daily Planner",
+  "short_name": "TODO",
   "description": "Personal planner for student competitions, milestones, daily tasks, goals, habits, and notes.",
   "start_url": "./",
   "scope": "./",

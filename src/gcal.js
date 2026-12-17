@@ -73,7 +73,7 @@ function isGoalPaused(g, d) {
   return Array.isArray(g.pauses) && g.pauses.some(p => d >= p.f && d <= p.u);
 }
 
-/** Collect all Sidekick items that belong on Google Calendar (competitions/events, scheduled tasks, goal deadlines). */
+/** Collect all TODO items that belong on Google Calendar (competitions/events, scheduled tasks, goal deadlines). */
 export function buildWantedGcalEvents(S, opts = {}) {
   const tz = opts.timeZone || detectedTimeZone();
   const tdy = opts.today || localToday();
@@ -103,7 +103,7 @@ export function buildWantedGcalEvents(S, opts = {}) {
           useDefault: false,
           overrides: c.time ? [{ method: "popup", minutes: 60 }, { method: "popup", minutes: 15 }] : [{ method: "popup", minutes: 1440 }, { method: "popup", minutes: 60 }]
         },
-        extendedProperties: { private: { skSource: "sidekick", skKey, skKind: "m" } }
+        extendedProperties: { private: { todoSource: "todo", todoKey: skKey, todoKind: "m" } }
       };
       out[skKey] = {
         gid: gcalEventIdForKey(skKey),
@@ -134,7 +134,7 @@ export function buildWantedGcalEvents(S, opts = {}) {
           ? [{ method: "popup", minutes: 5 }, { method: "popup", minutes: 0 }]
           : (t.time ? [{ method: "popup", minutes: 15 }] : [{ method: "popup", minutes: 540 }])
       },
-      extendedProperties: { private: { skSource: "sidekick", skKey, skKind: "t" } }
+      extendedProperties: { private: { todoSource: "todo", todoKey: skKey, todoKind: "t" } }
     };
     out[skKey] = {
       gid: gcalEventIdForKey(skKey),
@@ -156,11 +156,11 @@ export function buildWantedGcalEvents(S, opts = {}) {
     const tb = buildEventTime(g.due, g.time || "", 30, tz);
     const body = {
       summary: `Goal due: ${g.t || "Goal"}`,
-      description: `Tracked in Sidekick (${g.kind || "goal"})`,
+      description: `Tracked in TODO (${g.kind || "goal"})`,
       start: tb.start,
       end: tb.end,
       reminders: { useDefault: false, overrides: [{ method: "popup", minutes: 1440 }] },
-      extendedProperties: { private: { skSource: "sidekick", skKey, skKind: "g" } }
+      extendedProperties: { private: { todoSource: "todo", todoKey: skKey, todoKind: "g" } }
     };
     out[skKey] = {
       gid: gcalEventIdForKey(skKey),
@@ -183,7 +183,7 @@ export function formatGcalError(err) {
     return "Google Calendar session expired. Click Reconnect Google Calendar.";
   }
   if (/accessNotConfigured|Calendar API has not been used|API.*disabled/i.test(raw)) {
-    return "Google Calendar API isn’t enabled yet in Google Cloud Console for project sidekick-887a2.";
+    return "Google Calendar API isn’t enabled yet in Google Cloud Console for your Firebase project.";
   }
   if (/insufficient.*permission|insufficientPermissions|forbidden/i.test(raw)) {
     return "Calendar permission was not granted. Click Connect Google Calendar and tick the calendar box.";
@@ -232,13 +232,13 @@ function parseGcalStartEnd(ev) {
   return { date: m[1], time: m[2], dur };
 }
 
-function applyRemoteSidekickEdits(S, remoteEvents, map, nowMs) {
+function applyRemoteTodoEdits(S, remoteEvents, map, nowMs) {
   let localChanged = false;
   const seenRemote = new Set();
 
   for (const ev of remoteEvents) {
     const priv = ev && ev.extendedProperties && ev.extendedProperties.private;
-    const skKey = priv && priv.skKey;
+    const skKey = priv && (priv.todoKey || priv.skKey);
     if (!skKey) continue;
     seenRemote.add(skKey);
 
@@ -258,7 +258,7 @@ function applyRemoteSidekickEdits(S, remoteEvents, map, nowMs) {
     const kind = skKey.slice(0, colon), itemId = skKey.slice(colon + 1);
 
     if (ev.status === "cancelled") {
-      // Event was deleted directly inside Google Calendar -> mark task/milestone done in Sidekick
+      // Event was deleted directly inside Google Calendar -> mark task/milestone done in TODO
       if (kind === "t") {
         const t = (S.tasks || []).find(x => x.id === itemId);
         if (t && !t.done && (t.u || 0) <= (entry.syncedAt || 0)) {
@@ -338,7 +338,7 @@ function mergeExternalCalendarEvents(S, items, uidFn, nowMs) {
   for (const ev of items) {
     if (!ev || ev.status === "cancelled") continue;
     const priv = ev.extendedProperties && ev.extendedProperties.private;
-    if (priv && priv.skSource === "sidekick") continue;
+    if (priv && priv.todoSource === "todo") continue;
     if (ev.eventType === "birthday") continue;
     const orgEmail = (ev.organizer && ev.organizer.email) || "";
     if (orgEmail.endsWith("holiday.calendar.google.com")) continue;
@@ -392,7 +392,7 @@ function mergeExternalCalendarEvents(S, items, uidFn, nowMs) {
 }
 
 /**
- * Execute real-time Google Calendar sync (pull remote edits if requested, then diff & push Sidekick changes).
+ * Execute real-time Google Calendar sync (pull remote edits if requested, then diff & push TODO changes).
  */
 export async function syncGoogleCalendar({
   S,
@@ -413,15 +413,15 @@ export async function syncGoogleCalendar({
   let pushed = 0, deleted = 0;
   const nowMs = now();
 
-  // Step 1: Pull remote Sidekick events when doing a full sync or initializing empty map
+  // Step 1: Pull remote TODO events when doing a full sync or initializing empty map
   if (pull || !Object.keys(workingMap).length) {
     const r = await gcalReq(
       token,
-      `/calendars/${cal}/events?privateExtendedProperty=skSource%3Dsidekick&maxResults=250&singleEvents=false&showDeleted=true`,
+      `/calendars/${cal}/events?privateExtendedProperty=todoSource%3Dtodo&maxResults=250&singleEvents=false&showDeleted=true`,
       { method: "GET" },
       fetchImpl
     );
-    if (applyRemoteSidekickEdits(S, (r && r.items) || [], workingMap, nowMs)) {
+    if (applyRemoteTodoEdits(S, (r && r.items) || [], workingMap, nowMs)) {
       localChanged = true;
     }
   }
@@ -445,7 +445,7 @@ export async function syncGoogleCalendar({
     if (S.tasks.length !== before) localChanged = true;
   }
 
-  // Step 3: Push deletions & changes from Sidekick -> Google Calendar
+  // Step 3: Push deletions & changes from TODO -> Google Calendar
   const want = buildWantedGcalEvents(S, { timeZone });
 
   for (const skKey of Object.keys(workingMap)) {
