@@ -161,6 +161,11 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   ok(/Pinned/.test(notesHtml) && /Others/.test(notesHtml) && /nc-hd/.test(notesHtml) && /nc-cls/.test(notesHtml), "Notes renders Keep-style Pinned/Others, separated header/contents, and checklist card");
   ev(R, 'A.ncchk("kn1|0"); A.nlv()');
   ok(ev(R, 'S.notes[0].body.startsWith("[x] First item")') && /nl-list/.test($(R, "app").innerHTML), "Card-level checklist toggle and Keep list-view toggle work");
+  // Focus timer custom topic & persistent header pill across tabs
+  ev(R, 'A.focus()'); setv(R, "ftp", "Dynamic Programming"); ev(R, 'A.fgo(); close(); tab="goals"; render(1)');
+  ok(/fpill on/.test($(R, "app").innerHTML) && /Dynamic Programming/.test($(R, "fttop").textContent) && /2[45]:\d\d/.test($(R, "fttop").textContent), "Active Focus countdown pill & typed topic stay visible across tabs");
+  ev(R, 'A.frst()');
+  ok(!/fpill/.test($(R, "ftpill").className), "Resetting Focus timer clears active header pill");
   // ---------- misc ----------
   ok(ev(R, "typeof persistLocal")==="function" && ev(R, "typeof SKH.saved")==="function", "hooks exposed");
   console.log("app tests pass", pass, "fail", fail); console.log("errors:", errs.length ? errs.slice(0, 6).join("\n") : "none"); process.exit(fail || errs.length ? 1 : 0);
