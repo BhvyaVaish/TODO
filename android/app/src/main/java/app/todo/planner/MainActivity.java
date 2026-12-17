@@ -1,4 +1,4 @@
-﻿package app.todo.planner;
+package app.todo.planner;
 
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;

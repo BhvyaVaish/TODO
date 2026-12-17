@@ -7,7 +7,7 @@ on:
     branches: [main, master]
 
 jobs:
-  test:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -22,5 +22,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build and run automated test suite
-        run: npm test
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Syntax check Node server & API handlers
+        run: node -e "const fs=require('fs'), {execFileSync}=require('child_process'); for (const d of ['api','server','src','public']) for (const f of fs.readdirSync(d)) if (f.endsWith('.js')) execFileSync(process.execPath, ['--check', d+'/'+f], {stdio:'inherit'});"

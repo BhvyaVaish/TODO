@@ -1,4 +1,4 @@
-﻿package app.todo.planner;
+package app.todo.planner;
 
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;

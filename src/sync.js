@@ -1,5 +1,4 @@
-// Local-first sync engine. Pure logic: all I/O goes through the injected adapter/storage,
-// so it is tested against an in-memory fake (tests/sync.test.mjs).
+// Local-first sync engine. Pure logic: all I/O goes through the injected adapter/storage.
 export const COLS = ["tasks", "comps", "goals", "notes"];
 const SKIP = { tasks: [], comps: [], goals: [], notes: ["ver"] };          // fields kept on-device only
 export const SYNC_SET_KEYS = ["theme", "fs", "hap", "rem", "qh", "qs", "qe", "seen", "vault", "gcalIn"]; // settings that follow the account

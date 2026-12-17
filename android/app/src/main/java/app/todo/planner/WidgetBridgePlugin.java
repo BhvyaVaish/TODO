@@ -1,4 +1,4 @@
-﻿package app.todo.planner;
+package app.todo.planner;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
