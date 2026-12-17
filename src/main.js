@@ -1,14 +1,15 @@
 import { createSync, hash } from "./sync.js";
 import { fb, authMessage } from "./firebase.js";
 import { getServerUrl, setServerUrl } from "./api.js";
-import { askGemini, extractFromUrl, testKey, DEFAULT_MODEL } from "./ai.js";
+import { askGemini, extractFromUrl, extractFromFile, testKey, DEFAULT_MODEL } from "./ai.js";
+import { bytesToBase64, decodeUtf8, detectQrUrlFromImage, extractPdfFallbackText, isIcsFile, isTextLikeFile, normalizeAiMeta, parseIcsEvents, prepareImageForUpload, readPendingShare } from "./share.js";
 import { syncGoogleCalendar, formatGcalError } from "./gcal.js";
 import * as nat from "./native.js";
 
 const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => new Promise(r => setTimeout(r, ms));
 let user = null, sync = null, syncState = "off", syncErr = "", pendingN = 0, mode = localStorage.getItem("sk_mode") || "", auMode = "login", auErr = "", auInfo = "", auReset = false, auResetCode = "", authReady = false, busy = false;
 let beginSeq = 0, activeUid = "", startingUid = "";
-let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, shareBusy = {}, pendingInvites = [], pendingInviteCode = "";
+let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, shareBusy = {}, pendingInvites = [], pendingInviteCode = "", pendingSharePayload = null, shareReviewState = null;
 let pwaPrompt = null, pwaInstalled = !!(typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches) || !!navigator.standalone;
 const envVapidPub = (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_VAPID_PUBLIC_KEY) || "";
 let webPushCfg = { checked: false, enabled: !!envVapidPub, publicKey: envVapidPub }, webPushSub = null;
@@ -80,13 +81,18 @@ function scheduleGcalPush() {
 const aiCfg = () => { try { return Object.assign({ key: "", model: DEFAULT_MODEL }, JSON.parse(localStorage.getItem("sk_ai") || "{}")); } catch (e) { return { key: "", model: DEFAULT_MODEL }; } };
 const aiSave = c => localStorage.setItem("sk_ai", JSON.stringify(c));
 
+let hasShareQuery = false;
 try {
   const sp = new URLSearchParams(location.search);
   const inv = (sp.get("invite") || "").trim().toUpperCase();
-  if (inv) {
-    pendingInviteCode = inv;
-    sessionStorage.setItem("sk_pending_invite", inv);
+  hasShareQuery = sp.get("share") === "1";
+  if (inv || hasShareQuery) {
+    if (inv) {
+      pendingInviteCode = inv;
+      sessionStorage.setItem("sk_pending_invite", inv);
+    }
     sp.delete("invite");
+    sp.delete("share");
     const q = sp.toString();
     history.replaceState(null, "", location.pathname + (q ? "?" + q : "") + location.hash);
   } else {
@@ -266,6 +272,7 @@ async function startSharedSync() {
   });
   await joinPendingInviteIfAny();
   await flushSharedPush();
+  drainPendingShare();
 }
 function bumpDirtySharedComps() {
   if (!fb.shared || !user || !W.S) return;
@@ -383,7 +390,7 @@ function onUser(u) {
     startingUid = "";
     stopSharedSync();
     if (sync) { sync.stop(); sync = null; W.SKH.sync = null; }
-    if (!mode || pendingInviteCode) showGate();
+    if (!mode || pendingInviteCode || pendingSharePayload) showGate();
   }
   chrome(); W.render();
 }
@@ -415,6 +422,7 @@ function gateHtml(keepE, keepP) {
   }
   return '<div class="aub"><div class="brand" style="font-size:40px">TODO</div><div class="mu" style="margin:4px 0 16px">Your planner, synced across your devices.</div>' +
     (pendingInviteCode ? '<div class="sg" style="background:color-mix(in srgb,var(--sg) 22%,transparent);border-left-color:var(--sg)">Sign in to join team competition <b>' + W.esc(pendingInviteCode) + '</b>.</div>' : "") +
+    (pendingSharePayload ? '<div class="sg" style="background:color-mix(in srgb,var(--sg) 22%,transparent);border-left-color:var(--sg)">Sign in (or continue as guest) to save your shared item.</div>' : "") +
     '<button class="gbtn" data-a="augoogle">' + GOOGLE_SVG + '<span>Continue with Google</span></button>' +
     '<div class="auor">or use email</div>' +
     '<div class="seg"><button class="' + (auMode == "login" ? "on" : "") + '" data-a="aumode" data-i="login">Sign in</button><button class="' + (auMode == "signup" ? "on" : "") + '" data-a="aumode" data-i="signup">Create account</button></div>' +
@@ -429,7 +437,7 @@ function showGate() { if (!fb.configured) return; auErr = ""; auInfo = ""; auRes
 function hideGate() { $("au").className = ""; $("au").innerHTML = ""; auReset = false; auInfo = ""; }
 A.aumode = i => { auMode = i; auErr = ""; drawGate(); };
 A.aushow = () => { showGate(); };
-A.auguest = () => { mode = "guest"; localStorage.setItem("sk_mode", "guest"); hideGate(); W.render(); };
+A.auguest = () => { mode = "guest"; localStorage.setItem("sk_mode", "guest"); hideGate(); W.render(); drainPendingShare(); };
 A.augoogle = async () => {
   if (busy) return;
   if (!fb.signInWithGoogle) {
@@ -670,6 +678,286 @@ A.copycal = () => {
   try { navigator.clipboard.writeText(url).then(() => W.toast("Calendar feed URL copied"), () => W.xSheet("Calendar feed URL", "Paste this link into Google Calendar (From URL) or Apple Calendar to subscribe.", url)); }
   catch { W.xSheet("Calendar feed URL", "Paste this link into Google Calendar (From URL) or Apple Calendar to subscribe.", url); }
 };
+
+/* ---------------- Share to TODO ---------------- */
+async function extractUrlDetails(u) {
+  let meta = null;
+  if (fb.extractUrl) {
+    try { meta = await fb.extractUrl(u, W.td()); } catch {}
+  }
+  const hasDates = meta && Array.isArray(meta.dates) && meta.dates.length > 0;
+  const cfg = aiCfg();
+  if ((!meta || !hasDates) && cfg.key) {
+    try {
+      const jsonStr = await extractFromUrl({ key: cfg.key, model: cfg.model, url: u });
+      const raw = JSON.parse(jsonStr);
+      const aiMeta = normalizeAiMeta(raw, u);
+      if (aiMeta) {
+        if (!meta) meta = aiMeta;
+        else {
+          meta = Object.assign({}, meta, {
+            name: aiMeta.name || meta.name,
+            organizer: aiMeta.organizer || meta.organizer,
+            fee: aiMeta.fee || meta.fee,
+            prize: aiMeta.prize || meta.prize,
+            dates: (aiMeta.dates && aiMeta.dates.length) ? aiMeta.dates : meta.dates
+          });
+        }
+      }
+    } catch {}
+  }
+  if (!meta) throw new Error("Couldn’t read that URL.");
+  return meta;
+}
+
+async function runAiFileExtract({ name, mimeType, base64 }) {
+  const cfg = aiCfg();
+  const today = W.td();
+  if (cfg.key) {
+    const raw = await extractFromFile({ key: cfg.key, model: cfg.model, name, mimeType, base64, today });
+    return normalizeAiMeta(raw);
+  }
+  if (serverAiReady() && fb.aiExtractFile) {
+    const raw = await fb.aiExtractFile({ model: cfg.model, name, mimeType, base64, today });
+    return normalizeAiMeta(raw);
+  }
+  return null;
+}
+
+async function extractFileDetails(fileObj) {
+  const name = fileObj.name || "shared-file";
+  const mime = String(fileObj.type || "").toLowerCase();
+  const buf = fileObj.buffer || (typeof fileObj.arrayBuffer === "function" ? await fileObj.arrayBuffer() : null);
+  if (!buf) return { kind: "review", name, needAiHint: false };
+
+  let decodedText = "";
+  if (isTextLikeFile(name, mime) || isIcsFile(name, mime, "")) {
+    try { decodedText = decodeUtf8(buf); } catch {}
+    if (isIcsFile(name, mime, decodedText)) {
+      const events = parseIcsEvents(decodedText);
+      if (events.length) return { kind: "ics", events };
+    }
+    if (/\.html?$/i.test(name) || mime.includes("text/html")) {
+      decodedText = decodedText.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    }
+    return { kind: "text", text: decodedText.slice(0, 12000), name };
+  }
+
+  const isImg = mime.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(name);
+  if (isImg) {
+    const prep = await prepareImageForUpload(buf, mime || "image/png");
+    if (aiReady()) {
+      try {
+        const meta = await runAiFileExtract({ name, mimeType: prep.mimeType, base64: prep.base64 });
+        if (meta) return { kind: "meta", meta, previewUrl: prep.previewUrl };
+      } catch {}
+    }
+    const qrUrl = await detectQrUrlFromImage(buf, mime || "image/png");
+    if (qrUrl) {
+      try {
+        const meta = await extractUrlDetails(qrUrl);
+        return { kind: "meta", meta, previewUrl: prep.previewUrl };
+      } catch {
+        return { kind: "review", name, previewUrl: prep.previewUrl, link: qrUrl, needAiHint: !aiReady() };
+      }
+    }
+    return { kind: "review", name, previewUrl: prep.previewUrl, needAiHint: !aiReady() };
+  }
+
+  const isPdf = mime === "application/pdf" || /\.pdf$/i.test(name);
+  if (isPdf) {
+    if (aiReady()) {
+      try {
+        const meta = await runAiFileExtract({ name, mimeType: "application/pdf", base64: bytesToBase64(buf) });
+        if (meta) return { kind: "meta", meta };
+      } catch {}
+    }
+    const fbPdf = extractPdfFallbackText(buf);
+    if (fbPdf.urls.length && W.findDates(fbPdf.text).length === 0) {
+      try {
+        const meta = await extractUrlDetails(fbPdf.urls[0]);
+        return { kind: "meta", meta };
+      } catch {}
+    }
+    if (fbPdf.text.trim() || fbPdf.urls.length) {
+      return { kind: "text", text: [fbPdf.text, fbPdf.urls[0]].filter(Boolean).join("\n"), name };
+    }
+    return { kind: "review", name, needAiHint: !aiReady() };
+  }
+
+  return { kind: "review", name, needAiHint: false };
+}
+
+function openShareReviewSheet(opts) {
+  shareReviewState = opts || {};
+  const previewHtml = opts.previewUrl
+    ? '<div style="margin:6px 0 10px;text-align:center"><img src="' + W.esc(opts.previewUrl) + '" alt="Shared poster preview" style="max-width:100%;max-height:190px;border-radius:10px;border:1.5px solid var(--ink)"></div>'
+    : "";
+  const hintHtml = opts.needAiHint
+    ? '<div class="sg" style="margin-bottom:10px">Tip: Add a free Gemini API key in <b>You → AI</b> to read posters and PDFs automatically.</div>'
+    : "";
+  const kd = opts.kind || "competition";
+  W.sheet(
+    '<h2>Shared to TODO</h2>' +
+    previewHtml + hintHtml +
+    '<div class="fld"><label for="sh_kd">Save as</label><select id="sh_kd"><option value="competition"' + (kd === "competition" ? " selected" : "") + '>Competition / Hackathon</option><option value="event"' + (kd === "event" ? " selected" : "") + '>Event / Session</option><option value="task"' + (kd === "task" ? " selected" : "") + '>Task</option><option value="note"' + (kd === "note" ? " selected" : "") + '>Note</option></select></div>' +
+    '<div class="fld"><label for="sh_nm">Title</label><input id="sh_nm" value="' + W.esc(opts.name || "") + '" placeholder="Event, hackathon, or task name"></div>' +
+    '<div class="grid2"><div class="fld"><label for="sh_dt">Date</label><input id="sh_dt" type="date" value="' + W.esc(opts.date || W.plus(7)) + '"></div><div class="fld"><label for="sh_tm">Time (optional)</label><input id="sh_tm" type="time" value="' + W.esc(opts.time || "") + '"></div></div>' +
+    '<div class="fld"><label for="sh_lk">Link (optional)</label><input id="sh_lk" value="' + W.esc(opts.link || "") + '" placeholder="https://"></div>' +
+    '<div class="fld"><label for="sh_ds">Details / notes</label><textarea id="sh_ds" rows="3" placeholder="Any extracted text or details…">' + W.esc(opts.description || "") + '</textarea></div>' +
+    '<div class="row" style="margin-top:12px"><button type="button" class="btn s" data-a="close">Cancel</button><button type="button" class="btn f1" data-a="shsave">Save to TODO</button></div>'
+  );
+  setTimeout(() => { if ($("sh_nm")) $("sh_nm").focus(); }, 40);
+}
+
+A.shsave = () => {
+  const kind = ($("sh_kd") && $("sh_kd").value) || "competition";
+  const name = ($("sh_nm") && $("sh_nm").value.trim()) || "Shared item";
+  const date = ($("sh_dt") && $("sh_dt").value) || W.td();
+  const time = ($("sh_tm") && $("sh_tm").value) || "";
+  const link = ($("sh_lk") && $("sh_lk").value.trim()) || "";
+  const desc = ($("sh_ds") && $("sh_ds").value.trim()) || "";
+  if (kind === "task") {
+    W.newTask({ t: name, date, time, link, notes: desc });
+    W.save(); W.close(); W.tab = "today"; W.render(1);
+    W.toast("Saved task: " + name);
+  } else if (kind === "note") {
+    const n = W.mkNote([desc, link].filter(Boolean).join("\n\n"));
+    n.title = name;
+    W.save(); W.close(); W.tab = "notes"; W.openNote(n.id);
+    W.toast("Saved note: " + name);
+  } else {
+    const c = W.newComp({ name, kind: kind === "event" ? "event" : "competition", time, link, desc, status: "Interested" });
+    W.addMs(c, kind === "event" ? "Event" : "Submission", date);
+    W.save(); W.close(); W.tab = "comps"; W.openComp(c.id);
+    W.toast("Saved to Dates: " + name);
+  }
+  shareReviewState = null;
+};
+
+async function handleIncomingShare(payload) {
+  if (!payload || !W.S) return;
+  const title = String(payload.title || "").trim();
+  const text = String(payload.text || "").trim();
+  const rawUrl = String(payload.url || "").trim();
+  const files = Array.isArray(payload.files) ? payload.files : [];
+  const combinedHead = [title, text].filter(Boolean).join("\n");
+  const u = rawUrl || (combinedHead.match(/https?:\/\/[^\s)]+/) || [""])[0];
+
+  if (files.length) {
+    W.toast("Reading shared file…");
+    const res = await extractFileDetails(files[0]);
+    if (res.kind === "ics") {
+      let firstComp = null;
+      let count = 0;
+      for (const ev of res.events.slice(0, 5)) {
+        const r = W.compFromMeta(ev, ev.link || u);
+        if (!firstComp) firstComp = r.c;
+        count++;
+      }
+      W.close();
+      if (firstComp) { W.tab = "comps"; W.openComp(firstComp.id); }
+      W.toast("Imported " + count + " event" + (count === 1 ? "" : "s") + " from calendar");
+      return;
+    }
+    if (res.kind === "meta") {
+      const m = res.meta;
+      if (m.type === "task") {
+        const dt = (m.dates[0] && m.dates[0].date) || W.td();
+        W.newTask({ t: m.name, date: dt, time: m.time || "", link: m.link || u || "", notes: m.description || "" });
+        W.save(); W.close(); W.tab = "today"; W.render(1);
+        W.toast("Added task: " + m.name);
+        return;
+      }
+      const r = W.compFromMeta(m, m.link || u);
+      W.close(); W.tab = "comps"; W.openComp(r.c.id);
+      W.toast(r.found ? "Extracted “" + r.c.name + "” (" + r.found + " date" + (r.found === 1 ? "" : "s") + ")" : "Extracted “" + r.c.name + "”");
+      return;
+    }
+    if (res.kind === "text") {
+      const mergedText = [title, text, res.text, rawUrl].filter(Boolean).join("\n");
+      const textUrl = u || (mergedText.match(/https?:\/\/[^\s)]+/) || [""])[0];
+      if (textUrl && W.findDates(mergedText).length === 0) {
+        try {
+          const meta = await extractUrlDetails(textUrl);
+          const r = W.compFromMeta(meta, textUrl);
+          W.close(); W.tab = "comps"; W.openComp(r.c.id);
+          W.toast("Fetched “" + r.c.name + "”");
+          return;
+        } catch {}
+      }
+      const r = W.importText(mergedText);
+      W.close(); W.tab = "comps"; W.openComp(r.c.id);
+      W.toast(r.found ? "Found " + r.found + " date" + (r.found === 1 ? "" : "s") : "Imported “" + r.c.name + "”");
+      return;
+    }
+    const cleanBaseName = String(res.name || "").replace(/\.[a-z0-9]{1,5}$/i, "").replace(/[-_]+/g, " ").trim();
+    const nl = combinedHead ? W.nlParse(combinedHead) : null;
+    openShareReviewSheet({
+      kind: "competition",
+      name: (nl && nl.t) || title || cleanBaseName,
+      date: (nl && nl.date) || W.plus(7),
+      time: (nl && nl.time) || "",
+      link: res.link || u || "",
+      description: text,
+      previewUrl: res.previewUrl || "",
+      needAiHint: !!res.needAiHint
+    });
+    return;
+  }
+
+  if (u) {
+    W.toast("Fetching details from link…");
+    try {
+      const meta = await extractUrlDetails(u);
+      if ((!meta.name || /^[^. ]+\.[a-z]{2,}$/i.test(meta.name)) && title) meta.name = title.slice(0, 120);
+      const r = W.compFromMeta(meta, u);
+      W.close(); W.tab = "comps"; W.openComp(r.c.id);
+      W.toast(r.found ? "Fetched “" + r.c.name + "” (" + r.found + " date" + (r.found === 1 ? "" : "s") + ")" : "Saved “" + r.c.name + "”");
+      return;
+    } catch {
+      const r = W.importText([title, text, u].filter(Boolean).join("\n"));
+      W.close(); W.tab = "comps"; W.openComp(r.c.id);
+      W.toast("Saved “" + r.c.name + "”");
+      return;
+    }
+  }
+
+  if (combinedHead) {
+    const looksComp = W.findDates(combinedHead).length > 0 || /hackathon|competition|contest|registrat|submission|workshop|conference|olympiad|deadline/i.test(combinedHead);
+    if (looksComp) {
+      const r = W.importText(combinedHead);
+      W.close(); W.tab = "comps"; W.openComp(r.c.id);
+      W.toast(r.found ? "Found " + r.found + " date" + (r.found === 1 ? "" : "s") : "Saved “" + r.c.name + "”");
+      return;
+    }
+    const nl = W.nlParse(combinedHead);
+    openShareReviewSheet({
+      kind: "task",
+      name: nl.t || title || combinedHead.slice(0, 80),
+      date: nl.date || W.td(),
+      time: nl.time || "",
+      link: nl.link || "",
+      description: combinedHead.length > 80 ? combinedHead : ""
+    });
+  }
+}
+
+function drainPendingShare() {
+  if (!pendingSharePayload) return;
+  if (fb.configured && !user && mode !== "guest") return;
+  const p = pendingSharePayload;
+  pendingSharePayload = null;
+  handleIncomingShare(p).catch(() => {});
+}
+
+async function checkSharedInbox() {
+  const p = await readPendingShare();
+  if (!p) return;
+  pendingSharePayload = p;
+  if (!fb.configured || user || mode === "guest") drainPendingShare();
+  else if (authReady) showGate();
+}
 
 /* ---------------- AI assistant ---------------- */
 const serverAiReady = () => !!(fb.mode === "server" && fb.healthInfo && fb.healthInfo.aiServerConfigured && user);
@@ -963,7 +1251,9 @@ A.calsync = async (i, b) => { try { await nat.setCalEnabled(b.checked); W.toast(
 W.SKH = {
   native: nat.isNative, sync: null, ai, aiReady, cards,
   invitesHtml, shareHtml,
-  extractUrl: fb.extractUrl ? u => fb.extractUrl(u) : null,
+  extractUrl: u => extractUrlDetails(u),
+  importFile: (file, extraText) => handleIncomingShare({ text: extraText || "", files: file ? [file] : [] }),
+  handleShare: payload => handleIncomingShare(payload),
   saved() { if (sync) sync.saved(); bumpDirtySharedComps(); scheduleSharedPush(); scheduleGcalPush(); nat.scheduleSoon(); },
   dot() { return user ? '<span class="sdot s-' + syncState + '" data-sdot title="' + W.esc(statusText()) + '"></span>' : ""; },
   sub() { return user ? "Signed in as " + (user.email || user.displayName) : "All data stays on this device"; },
@@ -997,11 +1287,21 @@ addEventListener("online", () => {
 });
 addEventListener("offline", () => { if (sync) sync.setStatus(); });
 if (typeof document !== "undefined") {
+  document.addEventListener("paste", e => {
+    const sh = $("sh");
+    if (!sh || !sh.classList.contains("o") || !$("imf")) return;
+    const files = e.clipboardData && e.clipboardData.files;
+    if (files && files.length) {
+      e.preventDefault();
+      handleIncomingShare({ text: ($("imt") && $("imt").value.trim()) || "", files: [files[0]] });
+    }
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       flushAll();
     } else {
       flushAll();
+      checkSharedInbox();
       if (gcalConnected() && Date.now() - lastGcalPull > 15000) runGcalSync({ pull: true }).catch(() => {});
     }
   });
@@ -1016,7 +1316,21 @@ setInterval(() => {
   if (gcalConnected() && (typeof document === "undefined" || !document.hidden)) runGcalSync({ pull: true }).catch(() => {});
 }, 30000);
 nat.initNative({ onResume: () => { if (sync) { sync.flush(); sync.setStatus(); } } });
-if (fb.configured) fb.onUser(onUser); else authReady = true;
+if (typeof window !== "undefined" && "launchQueue" in window && window.launchQueue && typeof window.launchQueue.setConsumer === "function") {
+  window.launchQueue.setConsumer(async launchParams => {
+    if (!launchParams || !Array.isArray(launchParams.files) || !launchParams.files.length) return;
+    const files = [];
+    for (const handle of launchParams.files.slice(0, 3)) {
+      try { files.push(await handle.getFile()); } catch {}
+    }
+    if (files.length) {
+      pendingSharePayload = { files };
+      drainPendingShare();
+    }
+  });
+}
+if (hasShareQuery || (typeof indexedDB !== "undefined")) checkSharedInbox();
+if (fb.configured) fb.onUser(onUser); else { authReady = true; drainPendingShare(); }
 refreshWebPush();
 if (gcalConnected()) setTimeout(() => { runGcalSync({ pull: true }).catch(() => {}); }, 800);
 W.render();

@@ -51,6 +51,25 @@ export async function extractFromUrl({ key, model, url, fetchImpl }) {
   if (!r.text) throw new Error("the page returned nothing readable");
   return r.text.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
 }
+// Reads an image poster or PDF/text file with Gemini multimodal and returns structured competition/event/task JSON.
+export async function extractFromFile({ key, model, name, mimeType, base64, today, fetchImpl }) {
+  const d = today || new Date().toISOString().slice(0, 10);
+  const prompt = "Today is " + d + ".\nRead this shared file or event poster" + (name ? " (" + name + ")" : "") + ".\n" +
+    "Extract competition, hackathon, event, or task details as compact JSON ONLY (no markdown) with keys:\n" +
+    "{\"type\":\"competition\"|\"event\"|\"task\",\"name\":string,\"organizer\":string|null,\"kind\":\"competition\"|\"event\"," +
+    "\"time\":\"HH:MM\"|null,\"location\":string|null,\"link\":string|null,\"fee\":string|null,\"prize\":string|null," +
+    "\"description\":string|null,\"dates\":[{\"label\":\"Registration\"|\"Round\"|\"Submission\"|\"Result\"|\"Event\"|\"Other\",\"date\":\"YYYY-MM-DD\"}]}.\n" +
+    "Infer the upcoming year from today (" + d + ") if the poster omits the year. Use null for missing fields.";
+  const body = {
+    contents: [{ role: "user", parts: [{ text: prompt }, { inlineData: { mimeType: mimeType || "application/octet-stream", data: base64 } }] }],
+    generationConfig: { temperature: 0 }
+  };
+  const r = parseResponse(await call(model || DEFAULT_MODEL, key, body, fetchImpl));
+  if (!r.text) throw new Error("Couldn’t read text from this file.");
+  const raw = r.text.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
+  const s = raw.indexOf("{"), e = raw.lastIndexOf("}");
+  return JSON.parse(s >= 0 && e > s ? raw.slice(s, e + 1) : raw);
+}
 export async function testKey({ key, model, fetchImpl }) {
   const r = await call(model || DEFAULT_MODEL, key, { contents: [{ role: "user", parts: [{ text: "Reply with the single word: ready" }] }], generationConfig: { temperature: 0, maxOutputTokens: 20 } }, fetchImpl);
   return parseResponse(r).text || "ok";

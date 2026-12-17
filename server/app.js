@@ -6,7 +6,7 @@ import { openDb, VALID_COLS } from "./db.js";
 import { createAuthService, normalizeEmail, validateEmail } from "./auth.js";
 import { scrapeCompetitionUrl } from "./scraper.js";
 import { buildUserIcs } from "./ics.js";
-import { askGemini, testKey, DEFAULT_MODEL } from "../src/ai.js";
+import { askGemini, extractFromFile, testKey, DEFAULT_MODEL } from "../src/ai.js";
 import { getVapidConfig, sendWebPush } from "./push.js";
 
 const MIME = {
@@ -23,7 +23,7 @@ const MIME = {
   ".webmanifest": "application/manifest+json; charset=utf-8"
 };
 
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BODY_BYTES = 6 * 1024 * 1024;
 
 function json(res, status, body) {
   const payload = JSON.stringify(body);
@@ -585,6 +585,25 @@ export function createApp(options = {}) {
         const body = await readJsonBody(req);
         const r = await testKey({ key: serverGeminiKey, model: body.model || serverGeminiModel, fetchImpl });
         return json(res, 200, { ok: true, reply: r });
+      }
+
+      if (req.method === "POST" && pathname === "/api/ai/extract-file") {
+        const user = auth.authenticate(bearerToken(req, url));
+        if (!user) return json(res, 401, { error: "Sign in to use the server AI extractor, or add your own Gemini key in You → AI." });
+        if (!serverGeminiKey) return json(res, 503, { error: "Server AI key is not configured. Add your own Gemini key in You → AI." });
+        if (!rateLimit(`ai:${user.uid}`, 20, 60_000)) return json(res, 429, { error: "Rate limit reached. Try again in a minute." });
+        const body = await readJsonBody(req);
+        if (!body.base64 || typeof body.base64 !== "string") return json(res, 400, { error: "File data is required." });
+        const meta = await extractFromFile({
+          key: serverGeminiKey,
+          model: body.model || serverGeminiModel,
+          name: String(body.name || ""),
+          mimeType: String(body.mimeType || "application/octet-stream"),
+          base64: body.base64,
+          today: body.today ? String(body.today) : undefined,
+          fetchImpl
+        });
+        return json(res, 200, meta);
       }
 
       // ---- Web Push Subscriptions & Test Delivery ----

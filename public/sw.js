@@ -1,4 +1,6 @@
-const CACHE_NAME = "todo-shell-v1";
+const CACHE_NAME = "todo-shell-v2";
+const SHARE_DB = "todo-share-db";
+const SHARE_STORE = "pending";
 const NETWORK_FIRST_PATHS = new Set(["/app.js", "/extras.js", "/manifest.webmanifest"]);
 const PRECACHE = [
   "./",
@@ -27,10 +29,62 @@ self.addEventListener("activate", event => {
   self.clients.claim();
 });
 
+function savePendingShare(payload) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(SHARE_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SHARE_STORE)) db.createObjectStore(SHARE_STORE);
+    };
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction(SHARE_STORE, "readwrite");
+      tx.objectStore(SHARE_STORE).put(payload, "latest");
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+  });
+}
+
 self.addEventListener("fetch", event => {
   const req = event.request;
-  if (req.method !== "GET") return;
   const url = new URL(req.url);
+
+  // Web Share Target POST receiver: store shared text/links/posters/files in IndexedDB and redirect into app
+  if (req.method === "POST" && url.origin === self.location.origin && url.pathname.endsWith("/share-target")) {
+    event.respondWith((async () => {
+      try {
+        const formData = await req.formData();
+        const title = String(formData.get("title") || "").trim();
+        const text = String(formData.get("text") || "").trim();
+        const sharedUrl = String(formData.get("url") || "").trim();
+        const rawFiles = formData.getAll("media").filter(f => f && typeof f === "object" && "arrayBuffer" in f && f.size > 0);
+        const files = [];
+        for (const f of rawFiles.slice(0, 3)) {
+          if (f.size <= 8 * 1024 * 1024) {
+            const buf = await f.arrayBuffer();
+            files.push({
+              name: f.name || "shared-file",
+              type: f.type || "application/octet-stream",
+              size: f.size,
+              buffer: buf
+            });
+          }
+        }
+        await savePendingShare({ title, text, url: sharedUrl, files, receivedAt: Date.now() });
+      } catch {}
+      return Response.redirect("./?share=1&tab=comps", 303);
+    })());
+    return;
+  }
+
+  if (req.method === "GET" && url.origin === self.location.origin && url.pathname.endsWith("/share-target")) {
+    event.respondWith(Response.redirect("./?tab=comps", 302));
+    return;
+  }
+
+  if (req.method !== "GET") return;
 
   // Never intercept backend APIs, SSE streams, or Firebase/Google Auth requests
   if (url.pathname.startsWith("/api/")) return;

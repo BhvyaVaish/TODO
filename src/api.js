@@ -241,11 +241,14 @@ export function createApiBackend() {
     async settle() {
       if (current && current.user) await flushOutbox(current.user.uid);
     },
-    async extractUrl(url) {
-      return await req("/api/extract-url", { method: "POST", body: JSON.stringify({ url }) });
+    async extractUrl(url, today) {
+      return await req("/api/extract-url", { method: "POST", body: JSON.stringify({ url, today }) });
     },
     async aiChat(payload) {
       return await req("/api/ai/chat", { method: "POST", body: JSON.stringify(payload) });
+    },
+    async aiExtractFile(payload) {
+      return await req("/api/ai/extract-file", { method: "POST", body: JSON.stringify(payload) });
     },
     async aiTest(model) {
       return await req("/api/ai/test", { method: "POST", body: JSON.stringify({ model }) });

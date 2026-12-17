@@ -144,11 +144,11 @@ function createLazyFirebase() {
     reset: async e => (await init()).authMod.sendPasswordResetEmail(auth, e),
     signOut: async () => (await init()).authMod.signOut(auth),
     settle: async () => { const { fsMod } = await init(); return fsMod.waitForPendingWrites(db); },
-    async extractUrl(url) {
+    async extractUrl(url, today) {
       const res = await fetch("/api/extract-url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url })
+        body: JSON.stringify({ url, today })
       });
       const ct = (res.headers.get("content-type") || "").toLowerCase();
       if (!ct.includes("application/json")) throw new Error("URL extraction endpoint unavailable");

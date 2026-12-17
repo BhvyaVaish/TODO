@@ -1,5 +1,6 @@
 import http from "node:http";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { createApp } from "../server/app.js";
 import { createSync } from "../src/sync.js";
@@ -7,6 +8,7 @@ import { extractMetadataFromHtml, isPrivateIp } from "../server/scraper.js";
 import { generateVapidKeys, encryptWebPushPayload, buildVapidAuthHeader } from "../server/push.js";
 import { gcalEventIdForKey, buildWantedGcalEvents, syncGoogleCalendar, formatGcalError } from "../src/gcal.js";
 import { buildUserIcs } from "../server/ics.js";
+import { parseIcsEvents, extractPdfFallbackText, normalizeAiMeta } from "../src/share.js";
 import vercelExtractHandler from "../api/extract-url.js";
 import vercelPushHandler from "../api/push.js";
 
@@ -104,11 +106,21 @@ function makeHttpAdapter(base, token, clientId) {
       }
       if (String(url).includes("generativelanguage.googleapis.com")) {
         const body = JSON.parse(init.body);
+        const parts = body.contents[0].parts || [];
+        if (parts.some(p => p.inlineData)) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ type: "competition", kind: "competition", name: "PosterHack 2030", organizer: "ACM", location: "Main Auditorium", prize: "50000", fee: "0", dates: [{ label: "Submission", date: "2030-07-15" }] }) }] } }]
+            })
+          };
+        }
         return {
           ok: true,
           status: 200,
           json: async () => ({
-            candidates: [{ content: { parts: [{ text: "Server AI says hi to: " + body.contents[0].parts[0].text }] } }]
+            candidates: [{ content: { parts: [{ text: "Server AI says hi to: " + parts[0].text }] } }]
           })
         };
       }
@@ -424,6 +436,26 @@ function makeHttpAdapter(base, token, clientId) {
       { col: "comps", data: { name: "CodeFest", status: "Registered", time: "10:00", loc: "Hall A", ms: [{ id: "im1", type: "Final", date: "2030-05-12", done: false }] } }
     ]);
     ok(/Pitch rehearsal/.test(icsOut) && /DTSTART:20300510T140000/.test(icsOut) && /REFRESH-INTERVAL;VALUE=DURATION:PT5M/.test(icsOut), "buildUserIcs includes timed tasks and refresh hints");
+
+    // 13. PWA Share Target manifest + SW + server multimodal file extraction + ICS/PDF helpers
+    const manShare = await (await fetch(base + "/manifest.webmanifest")).json();
+    ok(manShare.share_target && manShare.share_target.action === "./share-target" && manShare.share_target.method === "POST" && manShare.share_target.enctype === "multipart/form-data" && Array.isArray(manShare.share_target.params.files) && Array.isArray(manShare.file_handlers), "manifest declares PWA share_target (POST multipart with files) and file_handlers");
+    const swSrc = fs.readFileSync(path.resolve(process.cwd(), "public/sw.js"), "utf8");
+    ok(/share-target/.test(swSrc) && /todo-share-db/.test(swSrc), "sw.js handles share-target POST and stores payload in IndexedDB");
+
+    const parsedIcs = parseIcsEvents("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Hack Summit\r\nDTSTART:20300810T153000\r\nLOCATION:Room 101\r\nDESCRIPTION:Bring laptop https://hacksummit.dev\r\nEND:VEVENT\r\nEND:VCALENDAR");
+    ok(parsedIcs.length === 1 && parsedIcs[0].name === "Hack Summit" && parsedIcs[0].time === "15:30" && parsedIcs[0].location === "Room 101" && parsedIcs[0].link === "https://hacksummit.dev" && parsedIcs[0].dates[0].date === "2030-08-10", "parseIcsEvents extracts event details from .ics files");
+
+    const pdfFb = extractPdfFallbackText(Buffer.from("%PDF-1.4\n(Smart Campus Hackathon 2030) Tj\n/URI (https://campus.dev/hack)\n%%EOF", "latin1"));
+    ok(/Smart Campus Hackathon/.test(pdfFb.text) && pdfFb.urls[0] === "https://campus.dev/hack", "extractPdfFallbackText extracts text and URI links from PDF");
+
+    const normMeta = normalizeAiMeta({ type: "event", name: "AI Talk", time: "9:30", dates: [{ label: "Event", date: "2030-09-01" }] });
+    ok(normMeta.kind === "event" && normMeta.time === "09:30" && normMeta.dates.length === 1, "normalizeAiMeta normalizes time and dates cleanly");
+
+    const extFileNoAuth = await reqJson(base, "/api/ai/extract-file", { method: "POST", body: { base64: "QQ==", mimeType: "image/png" } });
+    ok(extFileNoAuth.status === 401, "/api/ai/extract-file requires authentication");
+    const extFileOk = await reqJson(base, "/api/ai/extract-file", { method: "POST", token: tokB, body: { name: "poster.png", mimeType: "image/png", base64: "iVBORw0KGgo=", today: "2030-05-01" } });
+    ok(extFileOk.status === 200 && extFileOk.data.name === "PosterHack 2030" && extFileOk.data.dates[0].date === "2030-07-15", "/api/ai/extract-file extracts competition metadata from poster via server AI");
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

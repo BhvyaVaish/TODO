@@ -301,6 +301,32 @@ async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); s
   click(S_err, '[data-a="syncnow"]');
   await sleep(200);
   ok(S_err.SKH.state().syncState === "synced" && Object.keys(cloud.docs).some(k => cloud.docs[k].t === "Recovered task"), "Sync now recovers from initial sync failure and syncs local tasks");
+  // ---------- Share to TODO (links, posters, .ics files, review sheet) ----------
+  // 1) Shared .ics calendar file auto-imports event into Dates
+  await R.SKH.handleShare({ files: [{ name: "invite.ics", type: "text/calendar", buffer: new TextEncoder().encode("BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Buildathon\nDTSTART:20300912T100000\nLOCATION:Auditorium\nURL:https://buildathon.org\nEND:VEVENT\nEND:VCALENDAR").buffer }] });
+  await sleep(60);
+  ok(ev(R, 'S.comps.some(c=>c.name=="Buildathon"&&c.kind=="event"&&c.time=="10:00"&&c.loc=="Auditorium"&&c.link=="https://buildathon.org")'), "sharing .ics file extracts event title, time, location, link, and date");
+  // 2) Shared poster image without AI key opens Shared to TODO review sheet and saves cleanly
+  await R.SKH.handleShare({ title: "Campus Poster", files: [{ name: "poster.png", type: "image/png", buffer: new Uint8Array([137, 80, 78, 71]).buffer }] });
+  await sleep(60);
+  ok($(R, "sh").classList.contains("o") && /Shared to TODO/.test($(R, "sh").innerHTML) && $(R, "sh_nm").value === "Campus Poster", "sharing poster image without AI key opens Shared to TODO review sheet");
+  setv(R, "sh_nm", "Designathon 2030"); click(R, '#sh [data-a="shsave"]'); await sleep(60);
+  ok(ev(R, 'S.comps.some(c=>c.name=="Designathon 2030")'), "saving from Shared to TODO review sheet creates competition");
+  // 3) Shared poster image with Gemini API key extracts details automatically
+  AIW.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.contents && body.contents[0].parts && body.contents[0].parts.some(p => p.inlineData)) {
+      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: '{"type":"competition","kind":"competition","name":"PosterStorm","organizer":"ML Club","location":"Online","prize":"25000","dates":[{"label":"Submission","date":"2030-10-20"}]}' }] } }] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: '{"name":"LinkStorm","organizer":"DevHub","dates":[{"label":"Submission","date":"2030-11-05"}]}' }] } }] }) };
+  };
+  await AIW.SKH.handleShare({ files: [{ name: "hack-poster2.png", type: "image/png", buffer: new Uint8Array([137, 80, 78, 71]).buffer }] });
+  await sleep(100);
+  ok(ev(AIW, 'S.comps.some(c=>c.name=="PosterStorm"&&c.org=="ML Club"&&c.prize=="25000"&&c.ms.some(m=>m.date=="2030-10-20"))'), "sharing poster image with Gemini key automatically extracts details and dates");
+  // 4) Shared URL fetches competition details automatically
+  await AIW.SKH.handleShare({ url: "https://linkstorm.dev", title: "LinkStorm" });
+  await sleep(100);
+  ok(ev(AIW, 'S.comps.some(c=>c.name=="LinkStorm"&&c.link=="https://linkstorm.dev"&&c.ms.some(m=>m.date=="2030-11-05"))'), "sharing URL automatically fetches competition details and dates");
   // ---------- footer watermark ----------
   const wmLink = R.document.querySelector("footer.wm a");
   ok(!!wmLink && /Made by/.test(R.document.querySelector("footer.wm").textContent) && wmLink.textContent.trim() === "Bhvya Vaish" && wmLink.getAttribute("href") === "https://www.linkedin.com/in/bhvya-vaish", "footer renders Made by Bhvya Vaish watermark linking to LinkedIn");
