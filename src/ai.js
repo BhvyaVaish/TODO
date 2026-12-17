@@ -1,0 +1,56 @@
+const BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
+export const DEFAULT_MODEL = "gemini-flash-latest";
+
+function sys(context) {
+  return "You are Sidekick, the assistant inside a personal planner app used by a student who tracks competitions, tasks, goals, habits and notes.\n" +
+    "Be brief and friendly. Use the tools whenever the user asks you to add, change or complete something. The user confirms every action before it happens, so describe what you propose, never claim it is already done.\n" +
+    "Dates must be YYYY-MM-DD and times HH:MM (24-hour). Work out relative dates (tomorrow, next Friday) from today's date below. If a needed detail is missing, ask one short question instead of guessing.\n" +
+    "When the user says they registered for something and gives a link or details, call add_competition with every date you know (Registration, Round, Submission, Result) and status Registered.\n\n" + context;
+}
+async function call(model, key, body, fetchImpl) {
+  const f = fetchImpl || fetch;
+  const r = await f(BASE + encodeURIComponent(model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(body) });
+  let data = null; try { data = await r.json(); } catch (e) {}
+  if (!r.ok) {
+    const m = (data && data.error && data.error.message) || ("HTTP " + r.status);
+    if (r.status === 429) throw new Error("Gemini’s free limit was reached for now. Try again in a minute.");
+    if (r.status === 400 && /API key/i.test(m)) throw new Error("Gemini rejected the API key. Check it in You → AI.");
+    if (r.status === 403) throw new Error("Gemini refused the key (" + m + ").");
+    if (r.status === 404) throw new Error("Model not found. Change the model name in You → AI.");
+    throw new Error(m);
+  }
+  return data;
+}
+export function parseResponse(data) {
+  const parts = (data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
+  const text = parts.filter(p => typeof p.text === "string" && !p.thought).map(p => p.text).join("").trim();
+  const calls = parts.filter(p => p.functionCall).map(p => ({ name: p.functionCall.name, args: p.functionCall.args || {} }));
+  if (!text && !calls.length) {
+    const why = data && data.candidates && data.candidates[0] && data.candidates[0].finishReason;
+    const blocked = data && data.promptFeedback && data.promptFeedback.blockReason;
+    if (blocked || why === "SAFETY") throw new Error("Gemini declined to answer that.");
+  }
+  return { text, calls };
+}
+// history: [{role:"user"|"model", text}] (plain text only: we never replay tool calls, so no thought signatures are needed)
+export async function askGemini({ key, model, context, history, user, tools, fetchImpl }) {
+  const contents = [];
+  history.concat([{ role: "user", text: user }]).forEach(h => {
+    const last = contents[contents.length - 1];
+    if (last && last.role === h.role) last.parts[0].text += "\n" + h.text; else contents.push({ role: h.role, parts: [{ text: h.text }] });
+  });
+  while (contents.length && contents[0].role !== "user") contents.shift();
+  const body = { systemInstruction: { parts: [{ text: sys(context) }] }, contents, tools: [{ functionDeclarations: tools }], toolConfig: { functionCallingConfig: { mode: "AUTO" } }, generationConfig: { temperature: 0.4 } };
+  return parseResponse(await call(model || DEFAULT_MODEL, key, body, fetchImpl));
+}
+// Reads a web page with Gemini's URL-context tool and returns a compact JSON text with the competition details.
+export async function extractFromUrl({ key, model, url, fetchImpl }) {
+  const body = { contents: [{ role: "user", parts: [{ text: "Read this page: " + url + "\nExtract details of the competition or event as compact JSON with keys name, organizer, status_hint, fee, prize, eligibility, and dates (an array of {label, date as YYYY-MM-DD}). Use null for anything not on the page. Output only the JSON." }] }], tools: [{ url_context: {} }], generationConfig: { temperature: 0 } };
+  const r = parseResponse(await call(model || DEFAULT_MODEL, key, body, fetchImpl));
+  if (!r.text) throw new Error("the page returned nothing readable");
+  return r.text.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
+}
+export async function testKey({ key, model, fetchImpl }) {
+  const r = await call(model || DEFAULT_MODEL, key, { contents: [{ role: "user", parts: [{ text: "Reply with the single word: ready" }] }], generationConfig: { temperature: 0, maxOutputTokens: 20 } }, fetchImpl);
+  return parseResponse(r).text || "ok";
+}

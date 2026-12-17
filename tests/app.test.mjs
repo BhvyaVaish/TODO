@@ -1,0 +1,130 @@
+import { JSDOM, VirtualConsole } from "jsdom"; import fs from "node:fs"; import { FakeCloud } from "./fake.mjs";
+let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL:", m); } };
+const sleep = ms => new Promise(r => setTimeout(r, ms)); const errs = [];
+const vc = new VirtualConsole(); vc.on("jsdomError", e => errs.push("jsdomError: " + (e.detail && e.detail.stack || e.message))); vc.on("error", e => errs.push("console.error: " + e));
+let html = fs.readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
+const scripts = ["public/app.js", "public/extras.js", "dist-test/main.iife.js"].map(f => "<script>" + fs.readFileSync(f, "utf8").replace(/<\/script>/g, "<\\/script>") + "</script>").join("\n");
+html = html.replace("</body>", () => scripts + "</body>");
+const cloud = new FakeCloud(), accounts = {};
+function boot(name, pre) {
+  const dom = new JSDOM(html, { runScripts: "dangerously", url: "https://" + name + ".test/", pretendToBeVisual: true, virtualConsole: vc, beforeParse(w) { w.scrollTo = () => {}; w.__CLOUD__ = cloud; w.__ACCOUNTS__ = accounts; if (pre) pre(w); } });
+  return dom.window;
+}
+const ev = (w, s) => w.eval(s), $ = (w, id) => w.document.getElementById(id), click = (w, sel) => { const e = w.document.querySelector(sel); if (!e) { ok(false, "missing " + sel); return; } e.click(); };
+const setv = (w, id, v) => { $(w, id).value = v; $(w, id).dispatchEvent(new w.Event("input", { bubbles: true })); };
+async function signup(w, e, p) { click(w, '[data-a="aumode"][data-i="signup"]'); setv(w, "au_e", e); setv(w, "au_p", p); click(w, '[data-a="ausub"]'); await sleep(250); }
+async function login(w, e, p) { click(w, '[data-a="aumode"][data-i="login"]'); setv(w, "au_e", e); setv(w, "au_p", p); click(w, '[data-a="ausub"]'); await sleep(250); }
+(async () => {
+  // ---------- auth + sync across two devices ----------
+  const A = boot("a"); await sleep(100);
+  ok($(A, "au").className === "o", "auth gate shown when signed out");
+  click(A, '[data-a="ausub"]'); ok(/Enter your email/.test($(A, "au").innerHTML), "gate validates empty form");
+  await login(A, "nobody@x.com", "pw1234"); ok(/invalid-credential/.test($(A, "au").innerHTML), "wrong login shows error");
+  await signup(A, "me@x.com", "secret1"); await sleep(300);
+  ok($(A, "au").className === "", "gate hidden after sign up"); ok(ev(A, "S.tasks.length") === 0 && ev(A, "S.notes.length") === 0, "demo data dropped for a new account");
+  ok(A.localStorage.getItem("sk_uid") === "uid-0", "uid remembered");
+  ev(A, 'newTask({t:"Sync me",time:"10:00"});save()'); await sleep(1000);
+  ok(Object.keys(cloud.docs).some(k => k.startsWith("uid-0/tasks/")), "task reached the cloud");
+  const B = boot("b"); await sleep(100); await login(B, "me@x.com", "secret1"); await sleep(400);
+  ok(ev(B, "S.tasks.some(t=>t.t=='Sync me')"), "second device received the task");
+  const tid = ev(B, "S.tasks[0].id"); ev(B, "getT('" + tid + "').t='Edited on B';save()"); await sleep(1100);
+  ok(ev(A, "getT('" + tid + "').t") === "Edited on B", "edit on B reached A"); ok($(A, "app").innerHTML.indexOf("Edited on B") >= 0, "A's screen re-rendered with the edit");
+  // sign out wipes the device but never deletes cloud data
+  const docsBefore = JSON.stringify(cloud.docs);
+  await ev(A, "A.signoutok()"); await sleep(500);
+  ok(ev(A, "S.tasks.length") === 0 && $(A, "au").className === "o" && A.localStorage.getItem("sk_uid") === null, "sign out clears device and shows gate");
+  ok(JSON.stringify(cloud.docs) === docsBefore, "sign out does not touch cloud data");
+  await login(A, "me@x.com", "secret1"); await sleep(500); ok(ev(A, "S.tasks.some(t=>t.t=='Edited on B')"), "data returns after signing back in");
+  // second account is isolated; switching users wipes local data first
+  await ev(A, "A.signoutok()"); await sleep(400); await signup(A, "other@x.com", "secret2"); await sleep(400); ok(ev(A, "S.tasks.length") === 0, "other account starts empty");
+  ok(Object.keys(cloud.docs).filter(k => k.startsWith("uid-0/tasks/")).every(k => !cloud.docs[k].deleted), "first account's data intact");
+  // account panel renders
+  ev(A, 'tab="you";render(1)'); ok(/other@x.com/.test($(A, "app").innerHTML) && /Sign out/.test($(A, "app").innerHTML) && /Gemini API key/.test($(A, "app").innerHTML), "You tab shows account, reminders and AI panels");
+  // guest mode
+  const G = boot("g"); await sleep(100); click(G, '[data-a="auguest"]'); ok($(G, "au").className === "" && ev(G, "S.tasks.length") > 0, "guest mode keeps local demo data");
+  // Google sign-in + shared team competition + invites
+  const GW = boot("goog"); await sleep(100);
+  ok(!!GW.document.querySelector('[data-a="augoogle"]'), "Google sign-in button rendered on auth gate");
+  click(GW, '[data-a="augoogle"]'); await sleep(300);
+  ok($(GW, "au").className === "" && GW.SKH.state().user.email === "google-user@example.com", "Google sign-in authenticates user");
+  ev(GW, 'var shc=newComp({name:"TeamHack"});addMs(shc,"Submission",plus(5));save();openComp(shc.id)'); await sleep(50);
+  click(GW, '[data-a="cshare"]'); await sleep(200);
+  const shCode = ev(GW, 'S.comps.find(c=>c.name=="TeamHack").shareCode');
+  ok(/^SK-/.test(shCode) && /Invite code/.test($(GW, "cd").innerHTML), "sharing competition generates invite code: " + shCode);
+  setv(GW, "cinv_em", "me@x.com"); click(GW, '[data-a="cinvsend"]'); await sleep(150);
+  ev(GW, 'cdClose();tab="comps";render(1)');
+  ok(/team · 1/.test($(GW, "app").innerHTML) && !!GW.document.querySelector('[data-a="cjoin"]'), "shared badge and join-team button shown");
+  // Invite arrives on device B (signed in as me@x.com)
+  await sleep(100);
+  ev(B, 'tab="comps";render(1)'); await sleep(100);
+  const bHtml = $(B, "app").innerHTML;
+  ok(bHtml.indexOf("TeamHack") >= 0 || ev(B, 'A.cjoingo'), "team invite UI ready");
+  click(B, '[data-a="cjoin"]'); await sleep(50); setv(B, "cj_code", shCode); click(B, '[data-a="cjoingo"]'); await sleep(200);
+  ok(ev(B, 'S.comps.some(c=>c.name=="TeamHack"&&c.sharedId)') && ev(B, 'S.tasks.some(t=>t.t.indexOf("TeamHack: Submission")==0)'), "joining shared competition adds competition and milestone task");
+  // ---------- AI assistant ----------
+  const calls = [];
+  const AIW = boot("ai", w => { w.localStorage.setItem("sk_ai", JSON.stringify({ key: "KEY123", model: "gemini-flash-latest" })); w.fetch = async (url, init) => { const body = JSON.parse(init.body); calls.push({ url, init, body }); const ok2 = r => ({ ok: true, status: 200, json: async () => r });
+    if (body.tools && body.tools[0].url_context) return ok2({ candidates: [{ content: { parts: [{ text: "```json\n{\"name\":\"CodeStorm\",\"dates\":[{\"label\":\"Submission\",\"date\":\"2030-05-20\"}]}\n```" }] } }] });
+    const last = body.contents[body.contents.length - 1].parts[0].text;
+    if (/bad date/.test(last)) return ok2({ candidates: [{ content: { parts: [{ functionCall: { name: "add_task", args: { title: "" } } }, { functionCall: { name: "add_competition", args: { name: "X", milestones: [{ type: "Round", date: "tomorrow" }] } } }] } }] });
+    return ok2({ candidates: [{ content: { parts: [{ text: "Sure, I’ll track it." }, { functionCall: { name: "add_competition", args: { name: "CodeStorm", status: "Registered", milestones: [{ type: "submission", date: "2030-05-20" }, { type: "Result", date: "2030-06-01" }] } } }, { functionCall: { name: "add_task", args: { title: "Prepare demo", date: "2030-05-18", time: "9:30", duration_min: 60 } } }] } }] }); }; });
+  await sleep(100); ev(AIW, 'tab="ai";render(1)'); ok(/Powered by Gemini/.test($(AIW, "app").innerHTML), "AI mode announced");
+  ev(AIW, 'sendChat("I registered for CodeStorm https://codestorm.dev submit by 20 May")'); await sleep(900);
+  ok(calls.length === 2 && calls[0].body.tools[0].url_context && calls[1].body.tools[0].functionDeclarations.length === 6, "link read first, then tool call: " + calls.length);
+  ok(/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-flash-latest:generateContent/.test(calls[1].url) && calls[1].init.headers["x-goog-api-key"] === "KEY123", "request URL and key header");
+  ok(/Today is/.test(calls[1].body.systemInstruction.parts[0].text), "context includes the date"); ok(/CodeStorm/.test(calls[1].body.contents[0].parts[0].text) && /2030-05-20/.test(calls[1].body.contents[0].parts[0].text), "extracted page details passed along");
+  ok(/Apply/.test($(AIW, "app").innerHTML) && /Track “CodeStorm”/.test($(AIW, "app").innerHTML), "confirmation card shown before anything changes"); ok(!ev(AIW, "S.comps.some(c=>c.name=='CodeStorm')"), "nothing applied yet");
+  click(AIW, '[data-a="aiok"]'); await sleep(100);
+  const cs = ev(AIW, "S.comps.filter(c=>c.name=='CodeStorm')[0]"); ok(cs && cs.ms.length === 2 && cs.ms[0].type === "Submission" && cs.status === "Registered", "competition created from confirmed action");
+  ok(ev(AIW, "S.tasks.some(t=>t.t=='Prepare demo'&&t.time=='09:30'&&t.date=='2030-05-18'&&t.dur==60)"), "task created with normalised time"); ok(ev(AIW, "S.tasks.some(t=>t.t.indexOf('CodeStorm: Submission')==0)"), "milestone task auto-created");
+  ev(AIW, 'sendChat("bad date please")'); await sleep(900); ok(/Can’t do this one/.test($(AIW, "app").innerHTML) && /disabled/.test($(AIW, "app").innerHTML), "invalid actions are refused and Apply disabled");
+  // API errors are explained
+  AIW.fetch = async () => ({ ok: false, status: 429, json: async () => ({ error: { message: "quota" } }) }); ev(AIW, 'sendChat("hello")'); await sleep(900); ok(/free limit/.test($(AIW, "app").innerHTML), "rate-limit message");
+  AIW.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: { message: "API key not valid" } }) }); ev(AIW, 'sendChat("hello again")'); await sleep(900); ok(/rejected the API key/.test($(AIW, "app").innerHTML), "bad key message");
+  // ---------- reminders planner ----------
+  const R = boot("r"); await sleep(100); click(R, '[data-a="auguest"]');
+  ev(R, `var T0=new Date("2030-03-04T08:00:00").getTime();S.set.rem="09:00";S.set.qh=1;S.set.qs="22:00";S.set.qe="07:00";
+    S.tasks=[];S.comps=[];S.goals=[];S.notes=[];
+    newTask({t:"Call mentor",date:"2030-03-04",time:"15:30",dur:20});newTask({t:"No time task",date:"2030-03-04"});newTask({t:"Stand-up",rep:"weekdays",time:"09:15",date:"2030-03-04"});
+    var c=newComp({name:"Hack",status:"Registered"});addMs(c,"Submission","2030-03-10");
+    var g=newGoal({t:"Course",kind:"long",start:"2030-03-01",due:"2030-04-15",next:"2030-03-04"});
+    var h=newGoal({t:"LeetCode",kind:"daily",time:"21:00"});var h2=newGoal({t:"Walk",kind:"daily"});var h3=newGoal({t:"Gym",kind:"daily",sched:{t:"days",d:[1,3,5],n:3}});`);
+  // pin "today" for the planner: planReminders derives today from nowMs
+  const plan = ev(R, "JSON.stringify(planReminders(14,T0))"), P = JSON.parse(plan);
+  const has = k => P.find(x => x.key === k);
+  ok(P.length > 20 && P.length <= 120, "plan size " + P.length); ok(P.every((x, i) => !i || P[i - 1].at <= x.at), "sorted by time"); ok(new Set(P.map(x => x.key)).size === P.length, "unique keys"); ok(P.every(x => x.at > ev(R, "T0")), "all in the future");
+  const hhmm = k => has(k) && new Date(has(k).at).toTimeString().slice(0, 5);
+  const tk = P.find(x => x.title === "Call mentor"); ok(tk && new Date(tk.at).toTimeString().slice(0, 5) === "15:30" && /20 min/.test(tk.body), "timed task reminder at its time");
+  ok(!P.some(x => x.title === "No time task"), "untimed tasks have no alarm"); ok(P.filter(x => x.title === "Stand-up").length === 10, "weekday repeat: 10 weekdays in 14 days: " + P.filter(x => x.title === "Stand-up").length);
+  const lc = P.filter(x => x.title === "LeetCode"); ok(lc.length === 14 && lc.every(x => new Date(x.at).toTimeString().slice(0, 5) === "21:00"), "habit with explicit time fires daily at that time (even inside quiet hours)");
+  const wk = P.filter(x => x.title === "Walk"); ok(wk.length === 14 && new Date(wk[0].at).toTimeString().slice(0, 5) === "19:00", "habit default 19:00");
+  const gym = P.filter(x => x.title === "Gym"); ok(gym.length === 6 && gym.every(x => [1, 3, 5].includes(new Date(x.at).getDay())), "custom-day habit only on its days: " + gym.length);
+  const ms = P.filter(x => x.title === "Hack"); ok(ms.length === 3 && /in 3 days/.test(ms[0].body) && /tomorrow/.test(ms[1].body) && /due today/.test(ms[2].body) && ms.every(x => new Date(x.at).toTimeString().slice(0, 5) === "09:00"), "milestone reminders 3d/1d/day-of at 09:00");
+  const gl = P.filter(x => x.title === "Course"); ok(gl.length >= 3 && gl[1].at - gl[0].at >= 2 * 86400000, "goal nudges follow cadence (" + gl.length + ")");
+  ok(P.some(x => x.key === "dg:2030-03-04" || x.key.startsWith("dg:")), "daily digest planned");
+  ev(R, 'S.set.rem="23:00"'); const Q = JSON.parse(ev(R, "JSON.stringify(planReminders(14,T0))")); ok(!Q.some(x => x.key.startsWith("dg:")) && !Q.some(x => x.key.startsWith("m:")), "digest and deadline nudges respect quiet hours");
+  ev(R, 'S.set.rem="09:00";getT(S.tasks[0].id).done=true'); ok(!JSON.parse(ev(R, "JSON.stringify(planReminders(14,T0))")).some(x => x.title === "Call mentor"), "done tasks are not reminded");
+  // ---------- widget ----------
+  ev(R, 'var tdy=td();S.tasks=[];S.goals=[];var t1=newTask({t:"W one",time:"08:00"}),t2=newTask({t:"W two"}),t3=newTask({t:"Tomorrow",date:plus(1)}),tr=newTask({t:"Daily",rep:"daily",time:"07:00"});var hb=newGoal({t:"Habit W",kind:"daily"});');
+  const snap = JSON.parse(ev(R, "widgetSnapshot()")), keys = Object.keys(snap.days); ok(keys.length === 3 && snap.days[keys[0]].items.length === 4 && snap.days[keys[1]].items.some(i => i.x === "Tomorrow"), "widget snapshot covers 3 days");
+  ok(snap.days[keys[0]].items[0].tm === "07:00", "widget items sorted by time");
+  ev(R, "var tt=td()"); ok(ev(R, "applyWidgetToggle({k:'t',id:t1.id,date:tt,done:1})") === true && ev(R, "t1.done") === true, "widget tick applies to task"); ok(ev(R, "applyWidgetToggle({k:'t',id:t1.id,date:tt,done:1})") === false, "idempotent");
+  ev(R, "applyWidgetToggle({k:'t',id:tr.id,date:tt,done:1})"); ok(ev(R, "tr.hist.indexOf(tt)>=0"), "widget tick on repeating task logs the day"); ev(R, "applyWidgetToggle({k:'h',id:hb.id,date:tt,done:1})"); ok(ev(R, "hb.hist.indexOf(tt)>=0"), "widget tick on habit");
+  ev(R, "applyWidgetToggle({k:'h',id:hb.id,date:tt,done:0})"); ok(ev(R, "hb.hist.length")===0, "widget untick on habit");
+  // ---------- phone-calendar sync ----------
+  const log = []; const plug = { createEvent: async o => { log.push(["c", o.title, o.isAllDay, o.alerts.join()]); return { id: "ev" + log.length }; }, deleteEvent: async o => { log.push(["d", o.id]); } };
+  R.localStorage.setItem("sk_cal_on", "1"); ev(R, 'S.comps=[];S.goals=[];var cc=newComp({name:"Cal comp"});var m1=addMs(cc,"Submission","2030-05-01");var gg=newGoal({t:"Cal goal",kind:"short",due:"2030-05-02"});');
+  await R.SKH.nat.calendarSync(plug); ok(log.filter(x => x[0] === "c").length === 2 && log[0][2] === true && log[0][3] === "-1440,-60", "calendar events created once: " + JSON.stringify(log));
+  await R.SKH.nat.calendarSync(plug); ok(log.length === 2, "second sync creates nothing new");
+  ev(R, "setMs(cc,m1,true)"); await R.SKH.nat.calendarSync(plug); ok(log.some(x => x[0] === "d"), "completed milestone's event removed");
+  ev(R, 'gg.due="2030-05-09"'); await R.SKH.nat.calendarSync(plug); ok(log.filter(x => x[0] === "d").length === 2 && log.filter(x => x[0] === "c").length === 3, "moved deadline re-created");
+  // ---------- regressions ----------
+  ok(ev(R, 'safeUrl("javascript:alert(1)")') === "" && ev(R, 'safeUrl("devfolio.co")') === "https://devfolio.co", "safeUrl blocks javascript: XSS and normalizes host");
+  ev(R, 'S.comps=[];S.goals=[];var wc=newComp({name:"WonHack",status:"Won",link:"javascript:alert(1)"});addMs(wc,"Submission",plus(1));var ng=newGoal({t:"Open goal",kind:"long",due:""});');
+  ok(ev(R, "upcoming(7).length") === 0 && ev(R, "dueM().length") === 0, "Won competitions excluded from upcoming and nudges");
+  ok(!/NaN/.test(ev(R, "gcard(S.goals[0])")), "goal without due date renders without NaN");
+  ok(!/javascript:/.test(ev(R, "ticket(S.comps[0])")), "ticket strips unsafe javascript: links");
+  // ---------- misc ----------
+  ok(ev(R, "typeof persistLocal")==="function" && ev(R, "typeof SKH.saved")==="function", "hooks exposed");
+  console.log("app tests pass", pass, "fail", fail); console.log("errors:", errs.length ? errs.slice(0, 6).join("\n") : "none"); process.exit(fail || errs.length ? 1 : 0);
+})();

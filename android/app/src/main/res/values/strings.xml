@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Sidekick</string>
+    <string name="title_activity_main">Sidekick</string>
+    <string name="package_name">app.sidekick.planner</string>
+    <string name="custom_url_scheme">app.sidekick.planner</string>
+    <string name="widget_desc">Today's tasks and habits. Tap a circle to tick it off.</string>
+</resources>

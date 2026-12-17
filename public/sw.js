@@ -1,0 +1,84 @@
+const CACHE_NAME = "sidekick-shell-v1";
+const PRECACHE = [
+  "./",
+  "./index.html",
+  "./app.js",
+  "./extras.js",
+  "./manifest.webmanifest",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png",
+  "./icons/icon.svg"
+];
+
+self.addEventListener("install", event => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then(cache => cache.addAll(PRECACHE)).catch(() => {})
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener("activate", event => {
+  event.waitUntil(
+    caches.keys().then(keys =>
+      Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
+    )
+  );
+  self.clients.claim();
+});
+
+self.addEventListener("fetch", event => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+
+  // Never intercept backend APIs, SSE streams, or Firebase/Google Auth requests
+  if (url.pathname.startsWith("/api/")) return;
+  if (url.origin !== self.location.origin) {
+    // Allow caching Google Fonts stylesheets/font files for offline crisp typography
+    if (url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com") {
+      event.respondWith(
+        caches.open(CACHE_NAME).then(cache =>
+          cache.match(req).then(cached => {
+            const net = fetch(req).then(res => {
+              if (res && res.ok) cache.put(req, res.clone());
+              return res;
+            }).catch(() => cached);
+            return cached || net;
+          })
+        )
+      );
+    }
+    return;
+  }
+
+  // App shell navigations: network-first, fallback to cached index.html when offline
+  if (req.mode === "navigate") {
+    event.respondWith(
+      fetch(req)
+        .then(res => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then(c => c.put("./index.html", copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match("./index.html"))
+    );
+    return;
+  }
+
+  // Static assets (/assets/*, /app.js, /extras.js, icons, manifest): stale-while-revalidate
+  event.respondWith(
+    caches.open(CACHE_NAME).then(cache =>
+      cache.match(req).then(cached => {
+        const net = fetch(req)
+          .then(res => {
+            if (res && res.ok) cache.put(req, res.clone());
+            return res;
+          })
+          .catch(() => cached);
+        return cached || net;
+      })
+    )
+  );
+});

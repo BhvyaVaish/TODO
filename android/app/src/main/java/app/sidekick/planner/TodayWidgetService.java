@@ -1,0 +1,59 @@
+package app.sidekick.planner;
+
+import android.content.Context;
+import android.content.Intent;
+import android.text.SpannableString;
+import android.text.style.StrikethroughSpan;
+import android.widget.RemoteViews;
+import android.widget.RemoteViewsService;
+import java.util.ArrayList;
+import java.util.List;
+import org.json.JSONObject;
+
+public class TodayWidgetService extends RemoteViewsService {
+    @Override
+    public RemoteViewsFactory onGetViewFactory(Intent intent) {
+        return new Factory(getApplicationContext());
+    }
+
+    static class Factory implements RemoteViewsFactory {
+        private final Context ctx;
+        private List<JSONObject> items = new ArrayList<>();
+
+        Factory(Context ctx) { this.ctx = ctx; }
+
+        @Override public void onCreate() { }
+        @Override public void onDataSetChanged() { items = WidgetStore.itemsForToday(ctx); }
+        @Override public void onDestroy() { items.clear(); }
+        @Override public int getCount() { return items.size(); }
+
+        @Override
+        public RemoteViews getViewAt(int position) {
+            if (position < 0 || position >= items.size()) return null;
+            JSONObject it = items.get(position);
+            boolean done = it.optInt("dn", 0) == 1;
+            String text = it.optString("x", "");
+            String time = it.optString("tm", "");
+            boolean habit = "h".equals(it.optString("k"));
+
+            RemoteViews rv = new RemoteViews(ctx.getPackageName(), R.layout.widget_item);
+            SpannableString label = new SpannableString(text);
+            if (done) label.setSpan(new StrikethroughSpan(), 0, label.length(), 0);
+            rv.setTextViewText(R.id.item_text, label);
+            rv.setTextColor(R.id.item_text, done ? 0xFF8A9A8C : 0xFF1F2A22);
+            rv.setTextViewText(R.id.item_time, time.isEmpty() ? (habit ? "habit" : "") : time);
+            rv.setImageViewResource(R.id.item_check, done ? R.drawable.ic_check_on : R.drawable.ic_check_off);
+
+            Intent fill = new Intent();
+            fill.putExtra("k", it.optString("k"));
+            fill.putExtra("id", it.optString("id"));
+            rv.setOnClickFillInIntent(R.id.item_root, fill);
+            return rv;
+        }
+
+        @Override public RemoteViews getLoadingView() { return null; }
+        @Override public int getViewTypeCount() { return 1; }
+        @Override public long getItemId(int position) { return position; }
+        @Override public boolean hasStableIds() { return false; }
+    }
+}

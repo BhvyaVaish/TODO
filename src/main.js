@@ -1,0 +1,612 @@
+import { createSync, hash } from "./sync.js";
+import { fb, authMessage } from "./firebase.js";
+import { getServerUrl, setServerUrl } from "./api.js";
+import { askGemini, extractFromUrl, testKey, DEFAULT_MODEL } from "./ai.js";
+import * as nat from "./native.js";
+
+const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => new Promise(r => setTimeout(r, ms));
+let user = null, sync = null, syncState = "off", pendingN = 0, mode = localStorage.getItem("sk_mode") || "", auMode = "login", auErr = "", auInfo = "", auReset = false, auResetCode = "", authReady = false, busy = false;
+let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, pendingInvites = [], pendingInviteCode = "";
+let pwaPrompt = null, pwaInstalled = !!(typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches) || !!navigator.standalone;
+
+const aiCfg = () => { try { return Object.assign({ key: "", model: DEFAULT_MODEL }, JSON.parse(localStorage.getItem("sk_ai") || "{}")); } catch (e) { return { key: "", model: DEFAULT_MODEL }; } };
+const aiSave = c => localStorage.setItem("sk_ai", JSON.stringify(c));
+
+try {
+  const sp = new URLSearchParams(location.search);
+  const inv = (sp.get("invite") || "").trim().toUpperCase();
+  if (inv) {
+    pendingInviteCode = inv;
+    sessionStorage.setItem("sk_pending_invite", inv);
+    sp.delete("invite");
+    const q = sp.toString();
+    history.replaceState(null, "", location.pathname + (q ? "?" + q : "") + location.hash);
+  } else {
+    pendingInviteCode = sessionStorage.getItem("sk_pending_invite") || "";
+  }
+} catch {}
+
+/* ---------------- PWA registration & install ---------------- */
+if (!nat.isNative && typeof navigator !== "undefined" && "serviceWorker" in navigator && (location.protocol === "http:" || location.protocol === "https:")) {
+  addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
+addEventListener("beforeinstallprompt", e => {
+  e.preventDefault();
+  pwaPrompt = e;
+  W.render();
+});
+addEventListener("appinstalled", () => {
+  pwaPrompt = null;
+  pwaInstalled = true;
+  W.toast("Sidekick installed");
+  W.render();
+});
+A.pwainstall = async () => {
+  if (!pwaPrompt) return;
+  try {
+    pwaPrompt.prompt();
+    const res = await pwaPrompt.userChoice;
+    if (res && res.outcome === "accepted") pwaPrompt = null;
+  } catch {}
+  W.render();
+};
+
+/* ---------------- shared team competitions ---------------- */
+const SHARED_FIELDS = ["name", "org", "date", "status", "link", "fee", "prize", "eff", "team", "ms", "chk", "subs", "refl"];
+function sharedPayload(c) {
+  const o = { id: c.sharedId || c.id, u: c.u || Date.now() };
+  SHARED_FIELDS.forEach(k => { if (c[k] !== undefined) o[k] = c[k]; });
+  return JSON.parse(JSON.stringify(o));
+}
+function sharedHash(c) {
+  const o = {};
+  SHARED_FIELDS.forEach(k => { o[k] = c[k]; });
+  return hash(JSON.stringify(o));
+}
+function reconcileCompTasks(c) {
+  const S = W.S; if (!S) return;
+  const msIds = new Set((c.ms || []).map(m => m.id));
+  S.tasks = S.tasks.filter(t => !(t.cid === c.id && t.mid && !msIds.has(t.mid)));
+  (c.ms || []).forEach(m => {
+    const existing = S.tasks.find(t => t.mid === m.id);
+    if (existing) {
+      existing.t = c.name + ": " + m.type;
+      existing.date = m.date;
+      existing.done = !!m.done;
+      existing.link = c.link || "";
+    } else if (!m.done && m.date >= W.td()) {
+      W.mkMsTask(c, m);
+    }
+  });
+}
+function applySharedComp(sc, silent) {
+  if (!sc || !sc.sharedId || !W.S) return null;
+  const S = W.S;
+  let c = S.comps.find(x => x.sharedId === sc.sharedId || x.id === sc.sharedId);
+  const d = sc.data || {};
+  if (!c) {
+    c = Object.assign(
+      { id: sc.sharedId, name: "", org: "", date: "", status: "Interested", link: "", fee: "", prize: "", eff: 0, team: [], ms: [], chk: [], subs: [], refl: "" },
+      JSON.parse(JSON.stringify(d)),
+      { id: sc.sharedId, sharedId: sc.sharedId, shareCode: sc.inviteCode, ownerUid: sc.ownerUid, members: sc.members || [], u: sc.u || Date.now() }
+    );
+    S.comps.push(c);
+    reconcileCompTasks(c);
+    W.ens(); W.persistLocal();
+    sharedKnown[sc.sharedId] = sharedHash(c);
+    if (!silent) { if (W.dc === c.id) W.drawComp(); W.render(); }
+    return c;
+  }
+  const dirty = sharedKnown[sc.sharedId] && sharedKnown[sc.sharedId] !== sharedHash(c);
+  c.sharedId = sc.sharedId;
+  c.shareCode = sc.inviteCode || c.shareCode;
+  c.ownerUid = sc.ownerUid || c.ownerUid;
+  c.members = sc.members || c.members || [];
+  if (!dirty && (sc.u || 0) >= (c.u || 0)) {
+    SHARED_FIELDS.forEach(k => { if (d[k] !== undefined) c[k] = JSON.parse(JSON.stringify(d[k])); });
+    c.u = sc.u || c.u;
+    reconcileCompTasks(c);
+    W.ens(); W.persistLocal();
+    sharedKnown[sc.sharedId] = sharedHash(c);
+  }
+  if (!silent) { if (W.dc === c.id) W.drawComp(); W.render(); }
+  return c;
+}
+function removeSharedMeta(sharedId) {
+  const c = W.S && W.S.comps.find(x => x.sharedId === sharedId || x.id === sharedId);
+  if (!c) return;
+  delete c.sharedId; delete c.shareCode; delete c.ownerUid; delete c.members;
+  delete sharedKnown[sharedId];
+  W.persistLocal();
+  if (W.dc === c.id) W.drawComp();
+  W.render();
+}
+function stopSharedSync() {
+  if (sharedUnsub) { try { sharedUnsub(); } catch {} sharedUnsub = null; }
+  clearTimeout(sharedTimer);
+  sharedKnown = {};
+  pendingInvites = [];
+}
+async function joinPendingInviteIfAny() {
+  if (!pendingInviteCode || !fb.shared || !user) return;
+  const code = pendingInviteCode;
+  pendingInviteCode = "";
+  try { sessionStorage.removeItem("sk_pending_invite"); } catch {}
+  try {
+    const sc = await fb.shared.joinByCode(code);
+    const c = applySharedComp(sc);
+    if (c) {
+      W.save();
+      W.tab = "comps";
+      W.openComp(c.id);
+      W.toast("Joined team: " + c.name);
+    }
+  } catch (e) {
+    W.toast((e && e.message) || "Couldn’t join team invite");
+  }
+}
+async function startSharedSync() {
+  stopSharedSync();
+  if (!fb.shared || !user) return;
+  try {
+    const res = await fb.shared.list();
+    pendingInvites = (res && res.invites) || [];
+    ((res && res.comps) || []).forEach(sc => applySharedComp(sc, true));
+    W.render();
+  } catch {}
+  sharedUnsub = fb.shared.listen({
+    onComp: sc => applySharedComp(sc, false),
+    onRemoved: sharedId => removeSharedMeta(sharedId),
+    onInvite: inv => {
+      if (inv && !pendingInvites.some(x => x.id === inv.id)) {
+        pendingInvites.unshift(inv);
+        W.toast("Team invite: " + inv.compName);
+        W.render();
+      }
+    }
+  });
+  await joinPendingInviteIfAny();
+}
+function scheduleSharedPush() {
+  if (!fb.shared || !user || !W.S) return;
+  clearTimeout(sharedTimer);
+  sharedTimer = setTimeout(async () => {
+    if (!user || !W.S) return;
+    for (const c of W.S.comps) {
+      if (!c.sharedId) continue;
+      const h = sharedHash(c);
+      if (sharedKnown[c.sharedId] !== h) {
+        c.u = Math.max(Date.now(), (c.u || 0) + 1);
+        sharedKnown[c.sharedId] = h;
+        try { await fb.shared.push(c.sharedId, sharedPayload(c)); } catch {}
+      }
+    }
+  }, 500);
+}
+
+/* ---------------- sync lifecycle ---------------- */
+function makeSync(uid) {
+  return createSync({
+    getS: () => W.S, persist: () => W.persistLocal(), normalize: () => W.ens(),
+    changed: () => { if (W.cur) { const n = W.getN(W.cur.id); if (n) W.cur = n; } W.applySet && W.applySet(); W.render(); },
+    adapter: fb.adapter(uid), online: () => navigator.onLine,
+    status: (s, i) => { syncState = s; pendingN = i.pending; chrome(); },
+    storage: { get: k => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v) },
+    retryLater: fn => { const h = () => { removeEventListener("online", h); fn(); }; addEventListener("online", h); }
+  });
+}
+function wipeLocal() {
+  const set = W.S.set; W.S = { tasks: [], comps: [], goals: [], notes: [], chat: [], stats: {}, focus: {}, set }; W.ens(); W.persistLocal(); W.render(1);
+}
+async function begin(u) {
+  const prev = localStorage.getItem("sk_uid");
+  if (prev && prev !== u.uid) { localStorage.removeItem("sk_known:" + prev); wipeLocal(); }
+  localStorage.setItem("sk_uid", u.uid); localStorage.setItem("sk_mode", ""); mode = "";
+  if (sync) sync.stop(); sync = makeSync(u.uid); W.SKH.sync = sync;
+  await sync.start(u.uid);
+  await startSharedSync();
+  nat.scheduleSoon(); W.render();
+}
+function onUser(u) {
+  authReady = true; user = u;
+  if (u) { hideGate(); begin(u); }
+  else {
+    stopSharedSync();
+    if (sync) { sync.stop(); sync = null; W.SKH.sync = null; }
+    if (!mode) showGate();
+  }
+  chrome(); W.render();
+}
+function statusText() {
+  return ({ synced: "Synced", syncing: pendingN ? "Syncing " + pendingN + " change" + (pendingN > 1 ? "s" : "") + "…" : "Syncing…", offline: "Offline · changes sync when you’re back online", error: "Sync problem. Retrying automatically.", off: "Not syncing" })[syncState] || "";
+}
+function chrome() {
+  document.querySelectorAll("[data-sdot]").forEach(e => { e.className = "sdot s-" + syncState; e.title = statusText(); });
+  document.querySelectorAll("[data-ss]").forEach(e => { e.textContent = statusText(); });
+}
+
+/* ---------------- auth gate ---------------- */
+const GOOGLE_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.6-2.5C16.8 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.8 9.1-9.2 0-.6-.1-1.1-.2-1.6H12z"/></svg>';
+function gateHtml(keepE, keepP) {
+  if (auReset) {
+    return '<div class="aub"><div class="brand" style="font-size:40px">Sidekick</div><div class="mu" style="margin:4px 0 16px">Reset your password.</div>' +
+      (auInfo ? '<div class="sg" style="background:color-mix(in srgb,var(--sg) 22%,transparent);border-left-color:var(--sg)">' + W.esc(auInfo) + '</div>' : "") +
+      '<div class="fld"><label>Reset code</label><input id="au_rc" value="' + W.esc(auResetCode) + '" placeholder="Paste reset code"></div>' +
+      '<div class="fld"><label>New password</label><input id="au_np" type="password" autocomplete="new-password" placeholder="At least 6 characters"></div>' +
+      (auErr ? '<div class="sg">' + W.esc(auErr) + '</div>' : "") +
+      '<button class="btn" data-a="auresetok" style="width:100%;margin-top:6px">' + (busy ? "Please wait…" : "Set new password") + '</button>' +
+      '<div class="row" style="justify-content:center;margin-top:14px"><button class="chip" data-a="auresetback">back to sign in</button></div></div>';
+  }
+  return '<div class="aub"><div class="brand" style="font-size:40px">Sidekick</div><div class="mu" style="margin:4px 0 16px">Your planner, synced across your devices.</div>' +
+    (pendingInviteCode ? '<div class="sg" style="background:color-mix(in srgb,var(--sg) 22%,transparent);border-left-color:var(--sg)">Sign in to join team competition <b>' + W.esc(pendingInviteCode) + '</b>.</div>' : "") +
+    '<button class="gbtn" data-a="augoogle">' + GOOGLE_SVG + '<span>Continue with Google</span></button>' +
+    '<div class="auor">or use email</div>' +
+    '<div class="seg"><button class="' + (auMode == "login" ? "on" : "") + '" data-a="aumode" data-i="login">Sign in</button><button class="' + (auMode == "signup" ? "on" : "") + '" data-a="aumode" data-i="signup">Create account</button></div>' +
+    '<div class="fld"><label>Email</label><input id="au_e" type="email" autocomplete="email" inputmode="email" value="' + W.esc(keepE || "") + '"></div>' +
+    '<div class="fld"><label>Password</label><input id="au_p" type="password" autocomplete="' + (auMode == "login" ? "current-password" : "new-password") + '" value="' + W.esc(keepP || "") + '"></div>' +
+    (auErr ? '<div class="sg">' + W.esc(auErr) + '</div>' : "") +
+    '<button class="btn" data-a="ausub" style="width:100%;margin-top:6px">' + (busy ? "Please wait…" : auMode == "login" ? "Sign in" : "Create account") + '</button>' +
+    '<div class="row" style="justify-content:center;margin-top:14px;flex-wrap:wrap"><button class="chip" data-a="aureset">forgot password</button><button class="chip" data-a="auguest">continue without account</button></div></div>';
+}
+function drawGate() { const e = $("au_e"), p = $("au_p"); $("au").innerHTML = gateHtml(e && e.value, p && p.value); $("au").className = "o"; }
+function showGate() { if (!fb.configured) return; auErr = ""; auInfo = ""; auReset = false; drawGate(); }
+function hideGate() { $("au").className = ""; $("au").innerHTML = ""; auReset = false; auInfo = ""; }
+A.aumode = i => { auMode = i; auErr = ""; drawGate(); };
+A.aushow = () => { showGate(); };
+A.auguest = () => { mode = "guest"; localStorage.setItem("sk_mode", "guest"); hideGate(); W.render(); };
+A.augoogle = async () => {
+  if (busy) return;
+  if (!fb.signInWithGoogle) {
+    auErr = "Google Sign-In requires Firebase Auth config in src/firebase-config.js (and enabling Google in Firebase Console). Email/password and Guest mode work right now.";
+    drawGate();
+    return;
+  }
+  busy = true; auErr = ""; drawGate();
+  try { await fb.signInWithGoogle(); }
+  catch (err) { auErr = authMessage(err); }
+  busy = false; if (!user) drawGate();
+};
+A.ausub = async () => {
+  if (busy) return; const e = $("au_e").value.trim(), p = $("au_p").value;
+  if (!e || !p) { auErr = "Enter your email and password."; drawGate(); return; }
+  busy = true; auErr = ""; drawGate();
+  try { await (auMode == "login" ? fb.signIn(e, p) : fb.signUp(e, p)); }
+  catch (err) { auErr = authMessage(err); }
+  busy = false; if (!user) drawGate();
+};
+A.aureset = async () => {
+  const e = $("au_e") && $("au_e").value.trim(); if (!e) { auErr = "Type your email above first."; drawGate(); return; }
+  try {
+    const r = await fb.reset(e);
+    auErr = "";
+    if (fb.mode === "server" && r && r.resetCode) {
+      auReset = true; auResetCode = r.resetCode; auInfo = "Reset code generated for " + e + ". Choose a new password below.";
+      drawGate();
+    } else if (fb.mode === "server") {
+      auReset = true; auResetCode = ""; auInfo = "If that account exists, check with your server admin or paste your reset code.";
+      drawGate();
+    } else {
+      drawGate(); W.toast("If that account exists, a reset link is on its way.");
+    }
+  } catch (err) { auErr = authMessage(err); drawGate(); }
+};
+A.auresetback = () => { auReset = false; auErr = ""; auInfo = ""; drawGate(); };
+A.auresetok = async () => {
+  if (busy || !fb.confirmReset) return;
+  const rc = $("au_rc").value.trim(), np = $("au_np").value;
+  if (!rc || !np) { auErr = "Enter the reset code and new password."; drawGate(); return; }
+  busy = true; auErr = ""; drawGate();
+  try { await fb.confirmReset(rc, np); W.toast("Password updated"); }
+  catch (err) { auErr = authMessage(err); }
+  busy = false; if (!user) drawGate();
+};
+A.signout = () => W.sheet('<h2>Sign out?</h2><div class="mu" style="margin-bottom:12px">Your data stays safe in your account and comes back when you sign in. It will be removed from this device.</div><div class="row"><button class="btn s f1" data-a="close">Cancel</button><button class="btn f1" data-a="signoutok">Sign out</button></div>');
+A.signoutok = async () => {
+  W.close(); W.toast("Signing out…");
+  stopSharedSync();
+  if (sync) sync.flush();
+  try { await Promise.race([fb.settle(), sleep(6000)]); } catch (e) {}
+  if (sync) { sync.forget(); sync.stop(); sync = null; W.SKH.sync = null; }
+  localStorage.removeItem("sk_uid"); wipeLocal();
+  try { await fb.signOut(); } catch (e) {}
+};
+A.syncnow = () => { if (sync) { sync.flush(); sync.setStatus(); W.toast("Syncing…"); } };
+
+/* ---------------- shared team UI & actions ---------------- */
+function invitesHtml() {
+  if (!user || !pendingInvites.length) return "";
+  return '<div class="nt" style="background:var(--mint);margin:16px 0 4px">' +
+    '<span class="lb" style="color:inherit;opacity:.75">Team invites</span>' +
+    pendingInvites.map(inv =>
+      '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--ln)">' +
+        '<b>' + W.esc(inv.compName) + '</b><div class="mu" style="color:inherit;opacity:.8">From ' + W.esc(inv.inviterEmail) + '</div>' +
+        '<div class="row" style="margin-top:6px"><button class="btn" style="padding:6px 12px" data-a="cinvacc" data-i="' + W.esc(inv.id) + '">Accept</button><button class="btn s" style="padding:6px 12px" data-a="cinvdec" data-i="' + W.esc(inv.id) + '">Decline</button></div>' +
+      '</div>'
+    ).join("") +
+    '</div>';
+}
+function shareHtml(c) {
+  if (!fb.shared) return "";
+  let out = W.sec("Team &amp; sharing", c.sharedId ? ((c.members && c.members.length) || 1) + " joined" : "");
+  if (!user) {
+    return out + '<div class="mu">Sign in from <b>You → Account</b> to share this competition and collaborate with teammates.</div>';
+  }
+  if (!c.sharedId) {
+    return out + '<div class="mu" style="margin-bottom:8px">Share milestones, checklists, and submissions with your team in real time.</div>' +
+      '<button class="btn s" data-a="cshare" data-i="' + c.id + '">Share with team</button>';
+  }
+  const isOwner = !c.ownerUid || c.ownerUid === user.uid;
+  const mems = (c.members && c.members.length) ? c.members : [{ uid: user.uid, email: user.email, role: "owner" }];
+  return out +
+    '<div class="row sp" style="flex-wrap:wrap;margin-bottom:8px">' +
+      '<span>Invite code: <code>' + W.esc(c.shareCode || "") + '</code></span>' +
+      '<div class="row" style="gap:6px"><button class="chip" data-a="ccodecopy" data-i="' + W.esc(c.shareCode || "") + '">copy code</button><button class="chip g" data-a="cinvcopy" data-i="' + W.esc(c.shareCode || "") + '">copy invite link</button></div>' +
+    '</div>' +
+    '<div style="margin-bottom:10px">' + mems.map(m => '<span class="chip" style="margin-right:6px">' + W.esc(m.email || m.uid) + (m.role === "owner" ? " (owner)" : "") + '</span>').join("") + '</div>' +
+    '<div class="row" style="margin-bottom:10px"><input id="cinv_em" type="email" data-ent placeholder="teammate@email.com"><button class="btn s" data-a="cinvsend" data-i="' + c.id + '">Invite</button></div>' +
+    '<div>' + (isOwner
+      ? '<button class="ib" data-a="cunshare" data-i="' + c.id + '">Stop sharing</button>'
+      : '<button class="ib" data-a="cleave" data-i="' + c.id + '">Leave team</button>') + '</div>';
+}
+
+A.cjoin = () => {
+  if (!user) { W.toast("Sign in first to join a team competition"); showGate(); return; }
+  W.sheet('<h2>Join team competition</h2><div class="mu" style="margin-bottom:10px">Paste the invite code (like <code>SK-A4K92B</code>) or invite link from your teammate.</div><div class="fld"><label>Invite code or link</label><input id="cj_code" data-ent placeholder="SK-XXXXXX"></div><div class="row" style="margin-top:12px"><button class="btn s f1" data-a="close">Cancel</button><button class="btn f1" data-a="cjoingo">Join</button></div>');
+  setTimeout(() => { if ($("cj_code")) $("cj_code").focus(); }, 40);
+};
+A.cjoingo = async () => {
+  if (!fb.shared) return;
+  const raw = ($("cj_code") && $("cj_code").value.trim()) || "";
+  if (!raw) { W.toast("Enter an invite code"); return; }
+  try {
+    const sc = await fb.shared.joinByCode(raw);
+    const c = applySharedComp(sc);
+    W.close();
+    if (c) { W.save(); W.openComp(c.id); W.toast("Joined " + c.name); }
+  } catch (e) { W.toast((e && e.message) || "Couldn’t join team"); }
+};
+A.cshare = async i => {
+  if (!fb.shared || !user) { W.toast("Sign in first"); return; }
+  const c = W.getC(i); if (!c) return;
+  try {
+    const sc = await fb.shared.share(c.id, sharedPayload(c));
+    c.sharedId = sc.sharedId;
+    c.shareCode = sc.inviteCode;
+    c.ownerUid = sc.ownerUid;
+    c.members = sc.members;
+    c.u = sc.u;
+    sharedKnown[sc.sharedId] = sharedHash(c);
+    W.save(); W.drawComp(); W.render();
+    W.toast("Shared! Code: " + sc.inviteCode);
+  } catch (e) { W.toast((e && e.message) || "Couldn’t share competition"); }
+};
+A.cinvsend = async i => {
+  if (!fb.shared || !user) return;
+  const c = W.getC(i), em = ($("cinv_em") && $("cinv_em").value.trim()) || "";
+  if (!c || !c.sharedId) return;
+  if (!em) { W.toast("Enter a teammate email"); return; }
+  try {
+    const r = await fb.shared.inviteEmail(c.sharedId, c.name, c.shareCode, em);
+    if ($("cinv_em")) $("cinv_em").value = "";
+    W.toast(r && r.alreadySent ? "Invite already pending for " + em : "Invite sent to " + em);
+  } catch (e) { W.toast((e && e.message) || "Couldn’t send invite"); }
+};
+A.cinvacc = async i => {
+  if (!fb.shared) return;
+  try {
+    const r = await fb.shared.respondInvite(i, true);
+    pendingInvites = pendingInvites.filter(x => x.id !== i);
+    if (r && r.comp) {
+      const c = applySharedComp(r.comp);
+      W.save();
+      if (c) W.openComp(c.id);
+    }
+    W.render();
+    W.toast("Joined team competition");
+  } catch (e) { W.toast((e && e.message) || "Couldn’t accept invite"); }
+};
+A.cinvdec = async i => {
+  if (!fb.shared) return;
+  try {
+    await fb.shared.respondInvite(i, false);
+    pendingInvites = pendingInvites.filter(x => x.id !== i);
+    W.render();
+    W.toast("Invite declined");
+  } catch (e) { W.toast((e && e.message) || "Couldn’t decline invite"); }
+};
+A.ccodecopy = code => {
+  try { navigator.clipboard.writeText(code).then(() => W.toast("Code copied: " + code), () => W.xSheet("Invite code", "Share this code with your teammates.", code)); }
+  catch { W.xSheet("Invite code", "Share this code with your teammates.", code); }
+};
+A.cinvcopy = code => {
+  const link = location.origin + location.pathname + "?invite=" + encodeURIComponent(code);
+  try { navigator.clipboard.writeText(link).then(() => W.toast("Invite link copied"), () => W.xSheet("Invite link", "Send this link to your teammates.", link)); }
+  catch { W.xSheet("Invite link", "Send this link to your teammates.", link); }
+};
+A.cleave = async i => {
+  if (!fb.shared) return;
+  const c = W.getC(i); if (!c || !c.sharedId) return;
+  try {
+    await fb.shared.leave(c.sharedId);
+    const sid = c.sharedId;
+    W.S.comps = W.S.comps.filter(x => x.id !== c.id);
+    W.S.tasks = W.S.tasks.filter(t => t.cid !== c.id);
+    delete sharedKnown[sid];
+    W.save(); W.cdClose(); W.toast("Left team competition");
+  } catch (e) { W.toast((e && e.message) || "Couldn’t leave team"); }
+};
+A.cunshare = async i => {
+  if (!fb.shared) return;
+  const c = W.getC(i); if (!c || !c.sharedId) return;
+  try {
+    await fb.shared.unshare(c.sharedId);
+    removeSharedMeta(c.sharedId);
+    W.save(); W.toast("Stopped sharing");
+  } catch (e) { W.toast((e && e.message) || "Couldn’t stop sharing"); }
+};
+
+/* ---------------- account management ---------------- */
+A.chpwd = () => W.sheet('<h2>Change password</h2><div class="fld"><label>Current password</label><input id="cp_old" type="password" autocomplete="current-password"></div><div class="fld"><label>New password</label><input id="cp_new" type="password" autocomplete="new-password" placeholder="At least 6 characters"></div><div class="row"><button class="btn s f1" data-a="close">Cancel</button><button class="btn f1" data-a="chpwdok">Update</button></div>');
+A.chpwdok = async () => {
+  if (!fb.changePassword) return;
+  const o = $("cp_old").value, n = $("cp_new").value;
+  if (!o || !n) { W.toast("Fill in both fields"); return; }
+  try { await fb.changePassword(o, n); W.close(); W.toast("Password updated"); }
+  catch (e) { W.toast(authMessage(e)); }
+};
+A.delacc = () => W.sheet('<h2>Delete account?</h2><div class="mu" style="margin-bottom:12px">This permanently deletes your account and all synced cloud data. This cannot be undone.</div><div class="row"><button class="btn s f1" data-a="close">Cancel</button><button class="btn f1" data-a="delaccok">Delete permanently</button></div>');
+A.delaccok = async () => {
+  if (!fb.deleteAccount) return;
+  W.close(); W.toast("Deleting account…");
+  try {
+    stopSharedSync();
+    if (sync) { sync.forget(); sync.stop(); sync = null; W.SKH.sync = null; }
+    await fb.deleteAccount();
+    localStorage.removeItem("sk_uid");
+    wipeLocal();
+    W.toast("Account deleted");
+  } catch (e) { W.toast(authMessage(e)); }
+};
+A.srvsave = async () => {
+  const inp = $("srv_url"); if (!inp) return;
+  setServerUrl(inp.value);
+  if (fb.refreshHealth) await fb.refreshHealth();
+  W.toast("Server address saved");
+  W.render();
+};
+A.copycal = () => {
+  if (!fb.calendarFeedUrl) return;
+  const url = fb.calendarFeedUrl();
+  if (!url) return;
+  try { navigator.clipboard.writeText(url).then(() => W.toast("Calendar feed URL copied"), () => W.xSheet("Calendar feed URL", "Paste this link into Google Calendar (From URL) or Apple Calendar to subscribe.", url)); }
+  catch { W.xSheet("Calendar feed URL", "Paste this link into Google Calendar (From URL) or Apple Calendar to subscribe.", url); }
+};
+
+/* ---------------- AI assistant ---------------- */
+const serverAiReady = () => !!(fb.mode === "server" && fb.healthInfo && fb.healthInfo.aiServerConfigured && user);
+const aiReady = () => !!aiCfg().key || serverAiReady();
+
+async function ai(q) {
+  const cfg = aiCfg(), urls = q.match(/https?:\/\/[^\s)]+/g); let userMsg = q;
+  if (urls) {
+    try {
+      let info;
+      if (fb.extractUrl) {
+        const meta = await fb.extractUrl(urls[0]);
+        info = JSON.stringify({ name: meta.name, organizer: meta.organizer, status_hint: meta.status_hint, fee: meta.fee, prize: meta.prize, dates: meta.dates });
+      } else {
+        info = await extractFromUrl({ key: cfg.key, model: cfg.model, url: urls[0] });
+      }
+      userMsg += "\n\n[Details read from " + urls[0] + "]\n" + info;
+    } catch (e) {
+      userMsg += "\n\n[I couldn’t open that link automatically: " + e.message + "]";
+    }
+  }
+  const prior = W.S.chat.slice(0, -1).filter(m => m.x).slice(-8).map(m => ({ role: m.r === "u" ? "user" : "model", text: m.x }));
+  const res = cfg.key
+    ? await askGemini({ key: cfg.key, model: cfg.model, context: W.aiContext(), history: prior, user: userMsg, tools: W.AI_TOOLS })
+    : await fb.aiChat({ model: cfg.model, context: W.aiContext(), history: prior, user: userMsg, tools: W.AI_TOOLS });
+  W.chatPush("a", res.text || (res.calls.length ? "Here’s what I’d do:" : "Done."));
+  if (res.calls.length) { const m = W.S.chat[W.S.chat.length - 1]; m.calls = res.calls; m.done = 0; }
+}
+function cards(m, mi) {
+  if (m.done) return '<div class="lb" style="margin:-6px 0 6px 15px">' + (m.done == 1 ? "Applied" : "Skipped") + '</div>';
+  const d = m.calls.map(W.aiDescribe), any = d.some(x => x.ok);
+  return '<div class="aic">' + d.map(x => '<div class="' + (x.ok ? "" : "mu") + '">' + (x.ok ? "→ " : "✗ ") + W.esc(x.text) + '</div>').join("") + '<div class="row" style="margin-top:8px"><button class="btn" data-a="aiok" data-i="' + mi + '"' + (any ? "" : " disabled") + '>Apply</button><button class="btn s" data-a="aino" data-i="' + mi + '">Skip</button></div></div>';
+}
+A.aiok = i => { const m = W.S.chat[+i]; if (!m || !m.calls || m.done) return; const res = m.calls.map(c => W.aiExec(c)); m.done = 1; W.chatPush("a", res.join("\n")); W.save(); W.render(); };
+A.aino = i => { const m = W.S.chat[+i]; if (!m || m.done) return; m.done = 2; W.save(); W.render(); };
+A.aitest = async () => {
+  const c = aiCfg();
+  if (!c.key) {
+    if (serverAiReady() && fb.aiTest) {
+      W.toast("Testing server AI…");
+      try { await fb.aiTest(c.model); W.toast("Server Gemini is connected"); } catch (e) { W.toast(e.message); }
+      return;
+    }
+    W.toast("Paste your Gemini API key first"); return;
+  }
+  W.toast("Testing…"); try { await testKey({ key: c.key, model: c.model }); W.toast("Gemini is connected"); } catch (e) { W.toast(e.message); }
+};
+
+/* ---------------- panels in the You tab ---------------- */
+function serverCfgHtml() {
+  if (fb.mode !== "server") return "";
+  if (!nat.isNative && !getServerUrl()) return "";
+  return '<div class="fld" style="margin-top:10px"><label>Backend server URL</label><div class="row"><input id="srv_url" value="' + W.esc(getServerUrl()) + '" placeholder="https://your-sidekick-server"><button class="btn s" data-a="srvsave">Save</button></div></div>';
+}
+function pwaHtml() {
+  if (nat.isNative) return "";
+  if (pwaInstalled) return '<div class="gn2"><div class="row sp"><span>App mode</span><b>Installed (PWA)</b></div><div class="mu">Offline shell caching is active.</div></div>';
+  if (pwaPrompt) return '<div class="gn2"><b>Install Sidekick as an app</b><div class="mu" style="margin:4px 0 8px">Works offline on your desktop or phone home screen.</div><button class="btn s" data-a="pwainstall">Install Sidekick</button></div>';
+  const ios = typeof navigator !== "undefined" && /iphone|ipad|ipod/i.test(navigator.userAgent || "");
+  if (ios) return '<div class="gn2"><b>Add to Home Screen</b><div class="mu">Tap Safari’s Share button, then choose “Add to Home Screen”.</div></div>';
+  return '<div class="gn2"><div class="row sp"><span>Web app (PWA)</span><b>Offline-ready</b></div><div class="mu">Install anytime from your browser’s address bar or menu.</div></div>';
+}
+function accountHtml() {
+  if (!fb.configured) {
+    return '<div class="gn2"><b>Sync isn’t connected yet</b><div class="mu">Start the Sidekick backend server, enter a server URL below, or add Firebase keys in <code>src/firebase-config.js</code>.</div>' +
+      '<div class="fld" style="margin-top:10px"><label>Backend server URL</label><div class="row"><input id="srv_url" value="' + W.esc(getServerUrl()) + '" placeholder="https://your-sidekick-server"><button class="btn s" data-a="srvsave">Save</button></div></div></div>';
+  }
+  if (user) {
+    const calUrl = fb.calendarFeedUrl ? fb.calendarFeedUrl() : "";
+    const backendLabel = fb.mode === "firebase" ? "Firebase" : "Self-hosted server";
+    return '<div class="gn2"><b>' + W.esc(user.email || user.displayName || "Signed in") + '</b>' +
+      ' <span class="chip">' + backendLabel + '</span>' +
+      '<div class="mu" data-ss>' + statusText() + '</div>' +
+      '<div class="row" style="margin-top:10px;flex-wrap:wrap">' +
+        '<button class="btn s" data-a="syncnow">Sync now</button>' +
+        (fb.changePassword ? '<button class="btn s" data-a="chpwd">Password</button>' : "") +
+        '<button class="btn s" data-a="signout">Sign out</button>' +
+        (fb.deleteAccount ? '<button class="ib" data-a="delacc">Delete account</button>' : "") +
+      '</div>' +
+      (calUrl ? '<div style="margin-top:10px"><button class="chip" data-a="copycal">copy live calendar feed (.ics URL)</button></div>' : "") +
+      serverCfgHtml() +
+      '</div>';
+  }
+  return '<div class="gn2"><b>Using Sidekick without an account (Guest)</b><div class="mu">Your data stays on this device only.</div><button class="btn" data-a="aushow" style="margin-top:10px">Sign in or create account</button>' + serverCfgHtml() + '</div>';
+}
+function remHtml() {
+  if (!nat.isNative) return '<div class="gn2"><div class="mu">On the web, reminders appear as in-app popups and browser notifications. The Android app schedules real phone alarms that work even when Sidekick is closed.</div></div>';
+  const r = nat.rem, on = r.perm === "granted";
+  return '<div class="gn2"><div class="row sp"><span>Notifications</span><b>' + (on ? "allowed" : r.perm === "denied" ? "blocked" : "not allowed yet") + '</b></div>' +
+    (on ? '<div class="row sp" style="margin-top:6px"><span>Exact alarms</span><b>' + (r.exact === "granted" ? "on" : "off") + '</b></div><div class="mu" style="margin-top:6px">' + r.count + ' reminder' + (r.count == 1 ? "" : "s") + ' scheduled for the next 14 days.</div>' : "") +
+    '<div class="row" style="margin-top:10px;flex-wrap:wrap">' + (on ? "" : '<button class="btn" data-a="remperm">Allow notifications</button>') + (on && r.exact !== "granted" ? '<button class="btn s" data-a="remexact">Allow exact alarms</button>' : "") + (on ? '<button class="btn s" data-a="remtest">Send a test</button>' : "") + '</div>' +
+    '<label class="sw" style="margin-top:10px"><input type="checkbox" data-a="calsync"' + (nat.calEnabled() ? " checked" : "") + '> Add dates to my phone calendar</label></div>';
+}
+function aiHtml() {
+  const c = aiCfg();
+  const srvNote = serverAiReady() ? '<div class="chip g" style="margin-bottom:8px">Server AI enabled (no personal key needed)</div>' : "";
+  return '<div class="gn2">' + srvNote + '<div class="mu" style="margin-bottom:8px">Add a free Gemini API key from Google AI Studio to make the assistant understand anything you type and read links you paste. The key stays on this device. Your messages go to Google. I always ask before changing anything.</div>' +
+    '<div class="fld"><label>Gemini API key</label><input type="password" data-ai="key" value="' + W.esc(c.key) + '" placeholder="AIza…" autocomplete="off"></div><div class="fld"><label>Model</label><input data-ai="model" value="' + W.esc(c.model) + '"></div><button class="btn s" data-a="aitest">Test connection</button></div>';
+}
+A.remperm = async () => { await nat.requestPerm(); await nat.refreshRem(); nat.scheduleSoon(); W.render(); };
+A.remexact = async () => { await nat.openExact(); };
+A.remtest = async () => { try { await nat.testNotification(); W.toast("Test reminder in 10 seconds. You can close the app."); } catch (e) { W.toast("Couldn’t schedule the test"); } };
+A.calsync = async (i, b) => { try { await nat.setCalEnabled(b.checked); W.toast(b.checked ? "Calendar sync on" : "Calendar sync off"); } catch (e) { b.checked = false; W.toast(e.message); } };
+
+/* ---------------- wiring ---------------- */
+W.SKH = {
+  native: nat.isNative, sync: null, ai, aiReady, cards,
+  invitesHtml, shareHtml,
+  extractUrl: fb.extractUrl ? u => fb.extractUrl(u) : null,
+  saved() { if (sync) sync.saved(); scheduleSharedPush(); nat.scheduleSoon(); },
+  dot() { return user ? '<span class="sdot s-' + syncState + '" data-sdot title="' + statusText() + '"></span>' : ""; },
+  sub() { return user ? "Signed in as " + (user.email || user.displayName) : "All data stays on this device"; },
+  panels() { return W.sec("Account", "") + accountHtml() + pwaHtml() + W.sec("Reminders", "") + remHtml() + W.sec("AI assistant", "") + aiHtml(); },
+  state: () => ({ user, syncState, mode, backend: fb.mode || "firebase" }), nat
+};
+document.addEventListener("input", e => { const t = e.target; if (t.dataset && t.dataset.ai) { const c = aiCfg(); c[t.dataset.ai] = t.value.trim(); aiSave(c); } });
+document.addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.tagName === "INPUT" && e.target.closest && e.target.closest("#au")) {
+    e.preventDefault();
+    if (auReset) A.auresetok(); else A.ausub();
+  }
+});
+addEventListener("online", () => { if (sync) { sync.flush(); sync.setStatus(); } });
+addEventListener("offline", () => { if (sync) sync.setStatus(); });
+nat.initNative({ onResume: () => { if (sync) { sync.flush(); sync.setStatus(); } } });
+if (fb.configured) fb.onUser(onUser); else authReady = true;
+W.render();

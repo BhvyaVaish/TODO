@@ -1,0 +1,29 @@
+# Dependencies & build output
+node_modules/
+dist/
+dist-test/
+.vercel/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# Self-hosted SQLite database
+server/data/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Android / Capacitor generated artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/public/
+android/capacitor-cordova-android-plugins/build/
