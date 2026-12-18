@@ -1,7 +1,7 @@
 // Local-first sync engine. Pure logic: all I/O goes through the injected adapter/storage.
 export const COLS = ["tasks", "comps", "goals", "notes"];
 const SKIP = { tasks: [], comps: [], goals: [], notes: ["ver"] };          // fields kept on-device only
-export const SYNC_SET_KEYS = ["theme", "fs", "hap", "rem", "qh", "qs", "qe", "seen", "vault", "gcalIn"]; // settings that follow the account
+export const SYNC_SET_KEYS = ["theme", "fs", "hap", "rem", "qh", "qs", "qe", "seen", "vault", "gcalIn", "gcalDismissed"]; // settings that follow the account
 const MAX_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 
 function sortKeys(v) {
@@ -33,7 +33,7 @@ const emptyMap = () => ({ tasks: {}, comps: {}, goals: {}, notes: {} });
 export function createSync(o) {
   // o: { getS, persist, normalize, changed, adapter, storage, status, now?, online?, retryLater? }
   const now = o.now || Date.now;
-  let hasKnown = false, known = emptyMap(), knownU = emptyMap(), metaKnown = "", knownMetaU = 0;
+  let hasKnown = false, known = emptyMap(), knownU = emptyMap(), delKnown = emptyMap(), unackedDel = emptyMap(), resurrectU = emptyMap(), metaKnown = "", knownMetaU = 0;
   let pendingSet = emptyMap(), pendingDel = emptyMap(), pendingMeta = null, writeSeq = 0;
   let clockSkew = 0, uid = "", unsubs = [], merged = false, listenersAttached = false, inflight = 0;
   let pushTimer = null, chgTimer = null, retryTimer = null, retryCancel = null, retryDelay = 1500;
@@ -58,7 +58,16 @@ export function createSync(o) {
       { pending: inflight, error: err }
     );
   };
-  const saveKnown = () => { try { o.storage.set(key(), JSON.stringify({ known, knownU, metaKnown, knownMetaU })); } catch (e) {} };
+  const pruneDelMap = m => {
+    const keys = Object.keys(m);
+    if (keys.length <= 400) return;
+    keys.sort((a, b) => (m[a] || 0) - (m[b] || 0));
+    for (let i = 0; i < keys.length - 400; i++) delete m[keys[i]];
+  };
+  const saveKnown = () => {
+    for (const col of COLS) pruneDelMap(delKnown[col]);
+    try { o.storage.set(key(), JSON.stringify({ known, knownU, delKnown, unackedDel, metaKnown, knownMetaU })); } catch (e) {}
+  };
   const loadKnown = () => {
     try {
       const r = o.storage.get(key());
@@ -66,6 +75,8 @@ export function createSync(o) {
         const p = JSON.parse(r);
         known = Object.assign(emptyMap(), p.known);
         knownU = Object.assign(emptyMap(), p.knownU);
+        delKnown = Object.assign(emptyMap(), p.delKnown);
+        unackedDel = Object.assign(emptyMap(), p.unackedDel);
         metaKnown = p.metaKnown || "";
         knownMetaU = Number(p.knownMetaU) || 0;
         return true;
@@ -80,6 +91,42 @@ export function createSync(o) {
     if (diff > clockSkew && diff <= MAX_CLOCK_SKEW_MS) clockSkew = diff;
   };
   const effNow = () => now() + clockSkew;
+  function recordLocalDeletes() {
+    if (stopped) return false;
+    const S = o.getS();
+    if (!S) return false;
+    let dirty = false;
+    const t = effNow();
+    for (const col of COLS) {
+      const curIds = new Set();
+      for (const it of S[col] || []) {
+        if (!it || it.demo) continue;
+        curIds.add(it.id);
+        if (delKnown[col][it.id] || unackedDel[col][it.id] || pendingDel[col][it.id]) {
+          resurrectU[col][it.id] = Math.max(resurrectU[col][it.id] || 0, delKnown[col][it.id] || 0, unackedDel[col][it.id] || 0, (pendingDel[col][it.id] && pendingDel[col][it.id].u) || 0);
+          delete delKnown[col][it.id];
+          delete unackedDel[col][it.id];
+          delete pendingDel[col][it.id];
+          dirty = true;
+        }
+      }
+      const candidates = new Set([...Object.keys(known[col]), ...Object.keys(pendingSet[col])]);
+      for (const id of candidates) {
+        if (curIds.has(id)) continue;
+        const ps = pendingSet[col][id];
+        const du = Math.max(t, (knownU[col][id] || 0) + 1, (ps && ps.u ? ps.u + 1 : 0), delKnown[col][id] || 0, unackedDel[col][id] || 0);
+        delete pendingSet[col][id];
+        delete known[col][id];
+        delete knownU[col][id];
+        delete resurrectU[col][id];
+        delKnown[col][id] = du;
+        unackedDel[col][id] = du;
+        dirty = true;
+      }
+    }
+    if (dirty) saveKnown();
+    return dirty;
+  }
 
   function clearRetry() {
     clearTimeout(retryTimer);
@@ -157,6 +204,11 @@ export function createSync(o) {
     const hasKnownItem = Object.prototype.hasOwnProperty.call(known[col], id);
     const dirty = l ? known[col][id] !== hOf(l, col) : false;
     if (r.deleted) {
+      delKnown[col][id] = Math.max(delKnown[col][id] || 0, ru);
+      if (unackedDel[col][id] && ru >= unackedDel[col][id]) {
+        delete unackedDel[col][id];
+        if (stateFlags) stateFlags.knownDirty = true;
+      }
       if (!l) {
         if (hasKnownItem && (!pendingDel[col][id] || ru >= pendingDel[col][id].u)) {
           delete known[col][id]; delete knownU[col][id];
@@ -167,18 +219,32 @@ export function createSync(o) {
       if (dirty) return "kept";                       // local edits made after the last sync win over a delete
       if (ru >= lu) {
         S[col] = S[col].filter(x => x.id !== id);
+        if (col === "comps") S.tasks = S.tasks.filter(t => t.cid !== id);
         delete known[col][id]; delete knownU[col][id];
         if (stateFlags) stateFlags.knownDirty = true;
         return "applied";
       }
-      delete known[col][id]; delete knownU[col][id];
+      delete known[col][id]; delete knownU[col][id]; delete delKnown[col][id];
       if (stateFlags) stateFlags.knownDirty = true;
       return "repush";                                // our copy is newer than the tombstone: assert it again
     }
     if (!l) {
-      if (hasKnownItem || pendingDel[col][id]) {
+      const du = Math.max(delKnown[col][id] || 0, unackedDel[col][id] || 0, (pendingDel[col][id] && pendingDel[col][id].u) || 0);
+      if (hasKnownItem || pendingDel[col][id] || unackedDel[col][id]) {
         // Local delete hasn't been confirmed by cloud yet; keep deleted so pushDirty sends the tombstone.
         return "kept";
+      }
+      if (du > 0 && ru <= du) {
+        // Cloud regressed behind our completed delete: keep deleted and re-assert tombstone on cloud.
+        const healU = Math.max(effNow(), du + 1);
+        delKnown[col][id] = healU;
+        unackedDel[col][id] = healU;
+        if (stateFlags) stateFlags.knownDirty = true;
+        return "repush";
+      }
+      if (delKnown[col][id] && ru > du) {
+        delete delKnown[col][id];
+        if (stateFlags) stateFlags.knownDirty = true;
       }
       S[col].push(fromRemote(col, r, null));
       knownU[col][id] = Math.max(knownU[col][id] || 0, ru);
@@ -258,6 +324,7 @@ export function createSync(o) {
     if (stopped) return;
     const S = o.getS();
     if (!merged && !hasKnown) return;
+    recordLocalDeletes();
     let n = 0;
     const t = effNow();
     for (const col of COLS) {
@@ -268,10 +335,13 @@ export function createSync(o) {
         const h = hOf(it, col);
         const ps = pendingSet[col][it.id];
         if (known[col][it.id] !== h && (!ps || ps.h !== h)) {
-          const prevU = Math.max(it.u || 0, knownU[col][it.id] || 0);
+          const prevU = Math.max(it.u || 0, knownU[col][it.id] || 0, resurrectU[col][it.id] || 0);
+          delete resurrectU[col][it.id];
           it.u = Math.max(t, prevU + 1);
           const seq = ++writeSeq;
           delete pendingDel[col][it.id];
+          delete delKnown[col][it.id];
+          delete unackedDel[col][it.id];
           pendingSet[col][it.id] = { h, u: it.u, seq };
           const payload = Object.assign(clean(it, col), { u: it.u, deleted: false });
           const itemId = it.id;
@@ -282,13 +352,25 @@ export function createSync(o) {
             () => {
               const curP = pendingSet[col][itemId];
               if (curP && curP.seq === seq) delete pendingSet[col][itemId];
+              const curItem = find(o.getS(), col, itemId);
+              if (!curItem) {
+                if (!unackedDel[col][itemId] && !pendingDel[col][itemId]) {
+                  const du = Math.max(effNow(), payload.u + 1);
+                  delKnown[col][itemId] = du;
+                  unackedDel[col][itemId] = du;
+                  delete known[col][itemId];
+                  delete knownU[col][itemId];
+                  saveKnown();
+                }
+                schedulePush(0);
+                return;
+              }
               if (!pendingDel[col][itemId] || pendingDel[col][itemId].seq < seq) {
                 known[col][itemId] = h;
                 knownU[col][itemId] = Math.max(knownU[col][itemId] || 0, payload.u);
                 saveKnown();
               }
-              const curItem = find(o.getS(), col, itemId);
-              if (curItem && hOf(curItem, col) !== h && !pendingSet[col][itemId]) schedulePush(0);
+              if (hOf(curItem, col) !== h && !pendingSet[col][itemId]) schedulePush(0);
             },
             () => {
               const curP = pendingSet[col][itemId];
@@ -298,12 +380,20 @@ export function createSync(o) {
           n++;
         }
       }
-      for (const id of Object.keys(known[col])) {
-        if (!ids.has(id) && !pendingDel[col][id]) {
-          const prevU = knownU[col][id] || 0;
-          const delU = Math.max(t, prevU + 1);
+      const delIds = new Set([...Object.keys(known[col]), ...Object.keys(unackedDel[col])]);
+      for (const id of delIds) {
+        if (ids.has(id)) {
+          delete unackedDel[col][id];
+          continue;
+        }
+        const pd = pendingDel[col][id];
+        const targetU = Math.max(t, unackedDel[col][id] || 0, (knownU[col][id] || 0) + 1);
+        if (!pd || (unackedDel[col][id] && pd.u < unackedDel[col][id])) {
+          const delU = targetU;
           const seq = ++writeSeq;
           delete pendingSet[col][id];
+          delKnown[col][id] = delU;
+          unackedDel[col][id] = delU;
           pendingDel[col][id] = { u: delU, seq };
           sendWrite(
             col,
@@ -312,12 +402,14 @@ export function createSync(o) {
             () => {
               const curP = pendingDel[col][id];
               if (curP && curP.seq === seq) delete pendingDel[col][id];
-              if (!pendingSet[col][id] || pendingSet[col][id].seq < seq) {
+              const curItem = find(o.getS(), col, id);
+              if ((!pendingSet[col][id] || pendingSet[col][id].seq < seq) && !curItem) {
                 delete known[col][id];
                 delete knownU[col][id];
+                if (!unackedDel[col][id] || unackedDel[col][id] <= delU) delete unackedDel[col][id];
+                delKnown[col][id] = Math.max(delKnown[col][id] || 0, delU);
                 saveKnown();
               }
-              const curItem = find(o.getS(), col, id);
               if (curItem && !pendingSet[col][id]) schedulePush(0);
             },
             () => {
@@ -362,6 +454,7 @@ export function createSync(o) {
     for (const col of COLS) S[col] = S[col].filter(x => !x.demo);
     const remote = {};
     for (const col of COLS.concat("meta")) remote[col] = await o.adapter.fetchAll(col); // throws when offline
+    const idsByCol = {};
     for (const col of COLS) {
       const ids = [];
       const remoteIds = new Set();
@@ -376,8 +469,14 @@ export function createSync(o) {
           delete knownU[col][id];
         }
       }
-      o.normalize && o.normalize();
-      ids.forEach(id => {
+      idsByCol[col] = ids;
+    }
+    const m = remote.meta.find(d => d.id === "main");
+    if (m) applyMeta(S, m.data);
+    else if (metaKnown) { metaKnown = ""; knownMetaU = 0; }
+    o.normalize && o.normalize();
+    for (const col of COLS) {
+      (idsByCol[col] || []).forEach(id => {
         const x = find(S, col, id);
         if (x) {
           known[col][id] = hOf(x, col);
@@ -385,10 +484,7 @@ export function createSync(o) {
         }
       });
     }
-    const m = remote.meta.find(d => d.id === "main");
-    if (m) applyMeta(S, m.data);
-    else if (metaKnown) { metaKnown = ""; knownMetaU = 0; }
-    o.normalize && o.normalize(); o.persist(); saveKnown(); scheduleChanged();
+    o.persist(); saveKnown(); scheduleChanged();
   }
 
   function attachListeners(myGen) {
@@ -468,13 +564,18 @@ export function createSync(o) {
     unsubs.forEach(u => { try { u(); } catch (e) {} });
     unsubs = []; listenersAttached = false; merging = null;
     clearTimeout(pushTimer); pushTimer = null; clearTimeout(chgTimer); chgTimer = null;
-    pendingSet = emptyMap(); pendingDel = emptyMap(); pendingMeta = null;
+    pendingSet = emptyMap(); pendingDel = emptyMap(); resurrectU = emptyMap(); pendingMeta = null;
     initErr = ""; colErrs = {}; writeErrs = {};
     inflight = 0; stopped = true; merged = false; setStatus();
   }
   function forget() {
     try { o.storage.set("sk_known:" + uid, ""); } catch (e) {}
-    known = emptyMap(); knownU = emptyMap(); metaKnown = ""; knownMetaU = 0;
+    known = emptyMap(); knownU = emptyMap(); delKnown = emptyMap(); unackedDel = emptyMap(); resurrectU = emptyMap(); metaKnown = ""; knownMetaU = 0;
   }
-  return { start, stop, forget, saved: () => schedulePush(600), flush, setStatus, _known: () => known };
+  return {
+    start, stop, forget, flush, setStatus,
+    saved: () => { recordLocalDeletes(); schedulePush(600); },
+    isDeleted: (col, id) => !!(delKnown[col] && delKnown[col][id] || unackedDel[col] && unackedDel[col][id] || pendingDel[col] && pendingDel[col][id]),
+    _known: () => known
+  };
 }

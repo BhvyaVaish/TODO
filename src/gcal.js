@@ -334,6 +334,10 @@ function applyRemoteTodoEdits(S, remoteEvents, map, nowMs) {
 function mergeExternalCalendarEvents(S, items, uidFn, nowMs) {
   let changed = false;
   const activeExtIds = new Set();
+  const seenExtIds = new Set();
+  const dismissed = (S.set && S.set.gcalDismissed && typeof S.set.gcalDismissed === "object" && !Array.isArray(S.set.gcalDismissed))
+    ? S.set.gcalDismissed
+    : null;
 
   for (const ev of items) {
     if (!ev || ev.status === "cancelled") continue;
@@ -345,18 +349,22 @@ function mergeExternalCalendarEvents(S, items, uidFn, nowMs) {
 
     const parsed = parseGcalStartEnd(ev);
     if (!parsed) continue;
+    seenExtIds.add(ev.id);
+    if (dismissed && dismissed[ev.id]) continue;
     activeExtIds.add(ev.id);
 
     const link = ev.hangoutLink || ev.htmlLink || "";
     const title = (ev.summary || "Google Calendar event").trim();
+    const upd = ev.updated || "";
     const existing = (S.tasks || []).find(t => t.gcalExtId === ev.id);
     if (existing) {
-      if (existing.t !== title || existing.date !== parsed.date || existing.time !== parsed.time || existing.dur !== parsed.dur || existing.link !== link) {
+      if (existing.t !== title || existing.date !== parsed.date || existing.time !== parsed.time || existing.dur !== parsed.dur || existing.link !== link || (existing.gcalUpd || "") !== upd) {
         existing.t = title;
         existing.date = parsed.date;
         existing.time = parsed.time;
         existing.dur = parsed.dur;
         existing.link = link;
+        existing.gcalUpd = upd;
         existing.u = nowMs;
         changed = true;
       }
@@ -378,9 +386,23 @@ function mergeExternalCalendarEvents(S, items, uidFn, nowMs) {
         remAt: 0,
         nf: 0,
         gcalExtId: ev.id,
+        gcalUpd: upd,
         u: nowMs
       });
       changed = true;
+    }
+  }
+
+  // Prune stale dismissed GCal event records >90 days old that are no longer in the active window
+  if (dismissed) {
+    for (const id of Object.keys(dismissed)) {
+      if (seenExtIds.has(id)) continue;
+      const val = dismissed[id];
+      const ts = typeof val === "number" ? val : Date.parse(val);
+      if (!isNaN(ts) && ts > 0 && nowMs - ts > 90 * 86400000) {
+        delete dismissed[id];
+        changed = true;
+      }
     }
   }
 

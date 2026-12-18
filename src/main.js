@@ -10,6 +10,34 @@ const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => 
 let user = null, sync = null, syncState = "off", syncErr = "", pendingN = 0, mode = localStorage.getItem("sk_mode") || "", auMode = "login", auErr = "", auInfo = "", auReset = false, auResetCode = "", authReady = false, busy = false;
 let beginSeq = 0, activeUid = "", startingUid = "";
 let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, shareBusy = {}, pendingInvites = [], pendingInviteCode = "", pendingSharePayload = null, shareReviewState = null;
+const delSharedKey = () => "sk_deleted_shared:" + ((user && user.uid) || "");
+let deletedShared = {}, pendingSharedDelTimers = {};
+function loadDeletedShared() {
+  if (!user || !user.uid) { deletedShared = {}; return; }
+  try { deletedShared = JSON.parse(localStorage.getItem(delSharedKey()) || "{}") || {}; } catch { deletedShared = {}; }
+}
+function saveDeletedShared() {
+  if (!user || !user.uid) return;
+  try {
+    if (Object.keys(deletedShared).length) localStorage.setItem(delSharedKey(), JSON.stringify(deletedShared));
+    else localStorage.removeItem(delSharedKey());
+  } catch {}
+}
+async function commitSharedDelete(sid) {
+  clearTimeout(pendingSharedDelTimers[sid]);
+  delete pendingSharedDelTimers[sid];
+  const rec = deletedShared[sid];
+  if (!rec || !fb.shared || !user) return;
+  try {
+    if (rec.action === "unshare") await fb.shared.unshare(sid);
+    else await fb.shared.leave(sid);
+    rec.synced = true;
+    saveDeletedShared();
+  } catch {}
+}
+function flushPendingSharedDeletes() {
+  return Promise.all(Object.keys(deletedShared).filter(sid => !deletedShared[sid].synced || pendingSharedDelTimers[sid]).map(sid => commitSharedDelete(sid)));
+}
 let pwaPrompt = null, pwaInstalled = !!(typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches) || !!navigator.standalone;
 const envVapidPub = (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_VAPID_PUBLIC_KEY) || "";
 let webPushCfg = { checked: false, enabled: !!envVapidPub, publicKey: envVapidPub }, webPushSub = null;
@@ -176,7 +204,7 @@ function reconcileCompTasks(c) {
   });
 }
 function applySharedComp(sc, silent) {
-  if (!sc || !sc.sharedId || !W.S) return null;
+  if (!sc || !sc.sharedId || !W.S || deletedShared[sc.sharedId]) return null;
   const S = W.S;
   let c = S.comps.find(x => x.sharedId === sc.sharedId || x.id === sc.sharedId);
   const d = sc.data || {};
@@ -231,6 +259,9 @@ function stopSharedSync() {
   sharedQueued = false;
   sharedKnown = {};
   pendingInvites = [];
+  Object.keys(pendingSharedDelTimers).forEach(sid => { clearTimeout(pendingSharedDelTimers[sid]); });
+  pendingSharedDelTimers = {};
+  deletedShared = {};
 }
 async function joinPendingInviteIfAny() {
   if (!pendingInviteCode || !fb.shared || !user) return;
@@ -253,10 +284,23 @@ async function joinPendingInviteIfAny() {
 async function startSharedSync() {
   stopSharedSync();
   if (!fb.shared || !user) return;
+  loadDeletedShared();
   try {
     const res = await fb.shared.list();
     pendingInvites = (res && res.invites) || [];
-    ((res && res.comps) || []).forEach(sc => applySharedComp(sc, true));
+    const remoteComps = (res && res.comps) || [];
+    const remoteIds = new Set(remoteComps.map(x => x && x.sharedId).filter(Boolean));
+    let delChanged = false;
+    for (const sid of Object.keys(deletedShared)) {
+      if (remoteIds.has(sid)) {
+        await commitSharedDelete(sid);
+      } else {
+        delete deletedShared[sid];
+        delChanged = true;
+      }
+    }
+    if (delChanged) saveDeletedShared();
+    remoteComps.forEach(sc => applySharedComp(sc, true));
     W.render();
   } catch {}
   sharedUnsub = fb.shared.listen({
@@ -488,6 +532,7 @@ A.signout = () => W.sheet('<h2>Sign out?</h2><div class="mu" style="margin-botto
 A.signoutok = async () => {
   W.close(); W.toast("Signing out…");
   beginSeq++; activeUid = ""; startingUid = "";
+  await flushPendingSharedDeletes();
   stopSharedSync();
   if (sync) await Promise.race([sync.flush(), sleep(6000)]);
   try { await Promise.race([fb.settle(), sleep(6000)]); } catch (e) {}
@@ -623,14 +668,22 @@ A.cinvcopy = code => {
 A.cleave = async i => {
   if (!fb.shared) return;
   const c = W.getC(i); if (!c || !c.sharedId) return;
+  const sid = c.sharedId;
+  deletedShared[sid] = { action: "leave", at: Date.now(), synced: false };
+  saveDeletedShared();
   try {
-    await fb.shared.leave(c.sharedId);
-    const sid = c.sharedId;
+    await fb.shared.leave(sid);
+    deletedShared[sid].synced = true;
+    saveDeletedShared();
     W.S.comps = W.S.comps.filter(x => x.id !== c.id);
     W.S.tasks = W.S.tasks.filter(t => t.cid !== c.id);
     delete sharedKnown[sid];
     W.save(); W.cdClose(); W.toast("Left team competition");
-  } catch (e) { W.toast((e && e.message) || "Couldn’t leave team"); }
+  } catch (e) {
+    delete deletedShared[sid];
+    saveDeletedShared();
+    W.toast((e && e.message) || "Couldn’t leave team");
+  }
 };
 A.cunshare = async i => {
   if (!fb.shared) return;
@@ -1255,6 +1308,30 @@ W.SKH = {
   importFile: (file, extraText) => handleIncomingShare({ text: extraText || "", files: file ? [file] : [] }),
   handleShare: payload => handleIncomingShare(payload),
   saved() { if (sync) sync.saved(); bumpDirtySharedComps(); scheduleSharedPush(); scheduleGcalPush(); nat.scheduleSoon(); },
+  isDeleted(col, id) { return !!(sync && sync.isDeleted && sync.isDeleted(col, id)); },
+  onCompDelete(c) {
+    if (!c || !c.sharedId || !user || !fb.shared) return;
+    const sid = c.sharedId;
+    delete sharedKnown[sid];
+    const isOwner = !c.ownerUid || c.ownerUid === user.uid;
+    deletedShared[sid] = { action: isOwner ? "unshare" : "leave", at: Date.now(), synced: false };
+    saveDeletedShared();
+    clearTimeout(pendingSharedDelTimers[sid]);
+    pendingSharedDelTimers[sid] = setTimeout(() => { commitSharedDelete(sid).catch(() => {}); }, 5200);
+  },
+  onUndo() {
+    if (!W.S || !Array.isArray(W.S.comps)) return;
+    let changed = false;
+    for (const c of W.S.comps) {
+      if (c && c.sharedId && deletedShared[c.sharedId]) {
+        clearTimeout(pendingSharedDelTimers[c.sharedId]);
+        delete pendingSharedDelTimers[c.sharedId];
+        delete deletedShared[c.sharedId];
+        changed = true;
+      }
+    }
+    if (changed) saveDeletedShared();
+  },
   dot() { return user ? '<span class="sdot s-' + syncState + '" data-sdot title="' + W.esc(statusText()) + '"></span>' : ""; },
   sub() { return user ? "Signed in as " + (user.email || user.displayName) : "All data stays on this device"; },
   panels() { return W.sec("Account", "") + accountHtml() + pwaHtml() + W.sec("Google Calendar", "") + gcalHtml() + W.sec("Reminders", "") + remHtml() + W.sec("AI assistant", "") + aiHtml(); },
@@ -1277,6 +1354,7 @@ document.addEventListener("keydown", e => {
   }
 });
 function flushAll() {
+  flushPendingSharedDeletes().catch(() => {});
   if (sync) { sync.flush(); sync.setStatus(); }
   flushSharedPush().catch(() => {});
 }

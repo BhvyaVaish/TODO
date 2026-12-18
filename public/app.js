@@ -46,8 +46,8 @@ function getC(id){return S.comps.filter(function(c){return c.id==id})[0]}
 function getG(id){return S.goals.filter(function(g){return g.id==id})[0]}
 function getT(id){return S.tasks.filter(function(t){return t.id==id})[0]}
 function getN(id){return S.notes.filter(function(n){return n.id==id})[0]}
-function mkMsTask(c,m){S.tasks.push({id:uid(),t:c.name+": "+m.type,time:"",dur:0,link:c.link||"",notes:"",date:m.date,rep:"",hist:[],sub:[],ord:S.tasks.length,done:!!m.done,mid:m.id,cid:c.id})}
-function syncC(c){var u=c.ms.filter(function(m){return!m.done}).sort(function(a,b){return a.date>b.date?1:-1})[0];if(u)c.date=u.date;else if(c.ms.length)c.date=c.ms.map(function(m){return m.date}).sort().pop()}
+function mkMsTask(c,m){var tid="ms_"+m.id;if(!S.tasks.some(function(t){return t.id==tid||t.mid==m.id}))S.tasks.push({id:tid,t:c.name+": "+m.type,time:"",dur:0,link:c.link||"",notes:"",date:m.date,rep:"",hist:[],sub:[],ord:S.tasks.length,done:!!m.done,mid:m.id,cid:c.id})}
+function syncC(c){var u=c.ms.filter(function(m){return!m.done}).sort(function(a,b){return a.date>b.date?1:-1})[0];if(u)c.date=u.date;else if(c.ms.length)c.date=c.ms.map(function(m){return m.date}).sort().pop();else c.date=""}
 function addMs(c,type,date){var m={id:uid(),type:type,date:date,done:false};c.ms.push(m);mkMsTask(c,m);syncC(c);return m}
 function msTask(m){return S.tasks.filter(function(t){return t.mid==m.id})[0]}
 function setMs(c,m,done){m.done=done;var t=msTask(m);if(t)t.done=done;syncC(c)}
@@ -73,12 +73,13 @@ function seed(){S={tasks:[],comps:[],goals:[],notes:[],chat:[{r:"a",x:"Hi, I’m
 function archivePause(g,endD){var f=g.pauseFrom||endD,u=endD||plus(-1);if(f&&u&&f<=u&&!(g.pauses||[]).some(function(p){return p.f==f&&p.u==u})){g.pauses=g.pauses||[];g.pauses.push({f:f,u:u,w:g.pauseWhy||""})}g.paused=0;g.pauseWhy="";g.pauseFrom="";g.pauseUntil=""}
 function isPausedOn(g,d){d=d||td();if(g.paused&&(!g.pauseFrom||d>=g.pauseFrom)&&(!g.pauseUntil||d<=g.pauseUntil))return true;return (g.pauses||[]).some(function(p){return d>=p.f&&d<=p.u})}
 function ens(){S.tasks=S.tasks||[];S.comps=S.comps||[];S.goals=S.goals||[];S.notes=S.notes||[];S.chat=S.chat||[];S.stats=S.stats||{};S.focus=S.focus||{};
- S.set=Object.assign({theme:"auto",fs:1,hap:1,rem:"09:00",qh:1,qs:"22:00",qe:"07:00",pin:"",seen:0,vault:{}},S.set||{});
+ S.set=Object.assign({theme:"auto",fs:1,hap:1,rem:"09:00",qh:1,qs:"22:00",qe:"07:00",pin:"",seen:0,vault:{},gcalDismissed:{}},S.set||{});
  S.set.vault=Object.assign({gh:"",demo:"",stack:"",bio:"",team:"",pitch:""},S.set.vault||{});
+ if(!S.set.gcalDismissed||typeof S.set.gcalDismissed!=="object"||Array.isArray(S.set.gcalDismissed))S.set.gcalDismissed={};
  S.tasks.forEach(function(t,i){t.date=t.date||td();t.hist=t.hist||[];t.sub=t.sub||[];t.rep=t.rep||"";t.dur=t.dur||0;t.notes=t.notes||"";t.ord=t.ord==null?i:t.ord;t.link=t.link||"";t.time=t.time||"";t.done=!!t.done;t.rem=t.rem?1:0;t.remAt=t.remAt||0;t.nf=t.nf?1:0;if(!t.t&&t.text)t.t=t.text});
  S.comps.forEach(function(c){c.ms=c.ms||[];c.chk=c.chk||[];c.team=c.team||[];c.subs=c.subs||[];c.kind=c.kind||"competition";c.time=c.time||"";c.loc=c.loc||"";c.desc=c.desc||"";c.fee=c.fee||"";c.prize=c.prize||"";c.eff=c.eff||0;c.refl=c.refl||"";c.org=c.org||"";c.link=c.link||"";
   if(!c.ms.length&&c.date)c.ms.push({id:uid(),type:c.kind=="event"?"Event":"Submission",date:c.date,done:["Submitted","Result awaited","Won","Lost"].indexOf(c.status)>=0});
-  c.ms.forEach(function(m){if(!S.tasks.some(function(t){return t.mid==m.id})&&!m.done&&m.date>=td())mkMsTask(c,m)});syncC(c)});
+  c.ms.forEach(function(m){var tid="ms_"+m.id;if(!S.tasks.some(function(t){return t.id==tid||t.mid==m.id})&&!(window.SKH&&SKH.isDeleted&&SKH.isDeleted("tasks",tid))&&!m.done&&m.date>=td())mkMsTask(c,m)});syncC(c)});
  S.goals.forEach(function(g){g.ms=g.ms||[];g.sn=g.sn||[];g.frz=g.frz||[];g.pauses=Array.isArray(g.pauses)?g.pauses:[];g.paused=g.paused?1:0;g.pauseWhy=g.pauseWhy||"";g.pauseFrom=g.pauseFrom||"";g.pauseUntil=g.pauseUntil||"";if(g.paused&&g.pauseUntil&&td()>g.pauseUntil)archivePause(g,g.pauseUntil);g.eff=g.eff||0;g.cad=g.cad||0;g.hist=g.hist||[];g.time=g.time||"";g.due=g.due||"";g.start=g.start||td();g.next=g.next||td();g.prog=g.prog||0;if(!g.sched)g.sched={t:"daily",d:[0,1,2,3,4,5,6],n:3}});
  S.notes.forEach(function(n){n.title=n.title||"";n.body=n.body||"";n.pin=!!n.pin;n.color=n.color||"";n.tags=n.tags||[];n.link=n.link||"";n.ver=n.ver||[];n.upd=n.upd||Date.now()})}
 function load(){var r=null;try{r=localStorage.getItem("todo3")||localStorage.getItem("sk3")||localStorage.getItem("sk2")}catch(e){}
@@ -471,13 +472,13 @@ function sendChat(q){if(!q)return;var useAI=!!(window.SKH&&SKH.aiReady&&SKH.aiRe
 function pair(i){var p=String(i).split("|");return[p[0],p[1]]}
 A.nop=function(){};A.close=function(){close()};
 A.tab=function(i){tab=i;render(1);window.scrollTo(0,0)};
-A.undo=function(){if(!UNDO)return;S=JSON.parse(UNDO);UNDO=null;ens();save();$("ts").className="";if(cur){cur=getN(cur.id)||null;if(!cur)$("ed").innerHTML=""}if(dc&&!getC(dc)){dc=null;$("cd").innerHTML=""}applySet();render();if(dc)drawComp()};
+A.undo=function(){if(!UNDO)return;S=JSON.parse(UNDO);UNDO=null;if(window.SKH&&SKH.onUndo)SKH.onUndo();ens();save();$("ts").className="";if(cur){cur=getN(cur.id)||null;if(!cur)$("ed").innerHTML=""}if(dc&&!getC(dc)){dc=null;$("cd").innerHTML=""}applySet();render();if(dc)drawComp()};
 /* tasks */
 A.sday=function(i){tday=i&&i!=td()?i:"";render()};
 A.tcprev=function(){tcalM--;tcalOpen=true;render()};
 A.tcnext=function(){tcalM++;tcalOpen=true;render()};
 A.tog=function(i,b){var r=b.getBoundingClientRect();snap();var nd=tickTask(i,selDay());lastTog=i;save();render();if(nd){hap();toast("Marked done",1);if(selDay()==td()&&allDone())burst(r.left+15,r.top+15)}else toast("Marked not done",1)};
-A.dt=function(i,b){var rw=b.closest(".t");snap();if(rw)rw.classList.add("out");setTimeout(function(){S.tasks=S.tasks.filter(function(t){return t.id!=i});save();render();toast("Task deleted",1)},260)};
+A.dt=function(i,b){var tk=getT(i);if(!tk)return;var rw=b&&b.closest(".t");snap();if(tk.gcalExtId){ens();S.set.gcalDismissed[tk.gcalExtId]=tk.gcalUpd||Date.now()}if(tk.mid&&tk.cid){var c=getC(tk.cid);if(c)delMs(c,tk.mid)}S.tasks=S.tasks.filter(function(t){return t.id!=i});save();if(rw){rw.classList.add("out");setTimeout(function(){render()},220)}else render();toast("Task deleted",1)};
 A.vw=function(i){vw=i;render()};
 A.ntd=function(i){A.nt(i)};
 A.nt=function(prefDate){var d=prefDate||selDay();sheet('<h2>New task</h2><div class="mu" style="margin-bottom:8px">For '+(d==td()?"today ("+fday(d)+")":fday(d))+'</div><div class="fld"><label>What do you want to do?</label><div class="row"><input id="tq" data-ent placeholder="Review slides at 5pm for 45m" autofocus><button class="btn" data-a="st">Add</button></div></div><div id="pv" class="mu" style="min-height:22px">Timings and durations (for 30m) are optional.</div><div class="grid2"><div class="fld"><label>Time (optional)</label><input id="ttm" type="time"></div><div class="fld"><label>Duration min (optional)</label><input id="tdur" type="number" min="0" step="5" placeholder="30"></div></div><div class="fld"><label>Day</label><input id="tdt" type="date" value="'+d+'"></div><button class="btn s" data-a="close" style="width:100%;margin-top:6px">Cancel</button>');setTimeout(function(){if($("tq"))$("tq").focus()},40)};
@@ -523,7 +524,7 @@ A.sg2=function(){var t=$("gt").value.trim(),k=$("gk").value,g;if(!t){toast("Give
  else{var d=$("gd").value;if(!d||days(d)<0){toast("Pick a future deadline");return}g=newGoal({t:t,kind:k,due:d,eff:parseFloat($("gef")?$("gef").value:0)||0,cad:$("gcad")?parseInt($("gcad").value)||0:0,time:$("gt3")?$("gt3").value:""});g.next=nextDate(g)}
  save();close();toast(k=="daily"?"Habit planted":"Goal planted")};
 A.gdid=function(i,b){var g=getG(i),r=b.getBoundingClientRect();if(!g)return;g.last=td();g.next=nextDate(g);save();render();burst(r.left+20,r.top+8)};
-A.gdel=function(i,b){var el=b.closest(".gc");snap();if(el)el.classList.add("out");setTimeout(function(){S.goals=S.goals.filter(function(g){return g.id!=i});save();render();toast("Removed",1)},260)};
+A.gdel=function(i,b){if(!getG(i))return;var el=b&&b.closest(".gc");snap();S.goals=S.goals.filter(function(g){return g.id!=i});save();if(el){el.classList.add("out");setTimeout(function(){render()},220)}else render();toast("Removed",1)};
 A.gma=function(i,b){var g=getG(i),inp=b.parentNode.querySelector("input"),v=inp.value.trim();if(!g||!v)return;g.ms.push({id:uid(),t:v,done:false});gopen[i]=true;save();render()};
 A.gmt=function(i,b){var p=pair(i),g=getG(p[0]),m=g&&g.ms.filter(function(x){return x.id==p[1]})[0];if(!m)return;var r=b.getBoundingClientRect();m.done=!m.done;gopen[g.id]=true;save();render();hap(8);if(progOf(g)>=100)burst(r.left+10,r.top+10)};
 A.gmd=function(i){var p=pair(i),g=getG(p[0]);if(!g)return;snap();g.ms=g.ms.filter(function(x){return x.id!=p[1]});gopen[g.id]=true;save();render()};
@@ -556,8 +557,8 @@ A.cnext=function(){cal.m++;render()};
 A.cday=function(i){cal.sel=cal.sel==i?"":i;render()};
 A.co=function(i){if(sheetOpen())close();if(getC(i))openComp(i)};
 A.cclose=function(){cdClose()};
-A.dc=function(i,b){var el=b.closest(".tk");snap();if(el)el.classList.add("out");setTimeout(function(){S.comps=S.comps.filter(function(c){return c.id!=i});S.tasks=S.tasks.filter(function(t){return t.cid!=i});save();render();toast("Entry removed",1)},260)};
-A.cdel=function(i){snap();S.comps=S.comps.filter(function(c){return c.id!=i});S.tasks=S.tasks.filter(function(t){return t.cid!=i});save();dc=null;var e=$("cd").firstChild;if(e)e.classList.add("out");setTimeout(function(){$("cd").innerHTML="";render()},220);toast("Entry deleted",1)};
+A.dc=function(i,b){var old=getC(i);if(!old)return;var el=b&&b.closest(".tk");snap();S.comps=S.comps.filter(function(c){return c.id!=i});S.tasks=S.tasks.filter(function(t){return t.cid!=i});save();if(window.SKH&&SKH.onCompDelete)SKH.onCompDelete(old);if(el){el.classList.add("out");setTimeout(function(){render()},220)}else render();toast("Entry removed",1)};
+A.cdel=function(i){var old=getC(i);if(!old)return;snap();S.comps=S.comps.filter(function(c){return c.id!=i});S.tasks=S.tasks.filter(function(t){return t.cid!=i});save();if(window.SKH&&SKH.onCompDelete)SKH.onCompDelete(old);dc=null;var e=$("cd").firstChild;if(e)e.classList.add("out");setTimeout(function(){$("cd").innerHTML="";render()},220);toast("Entry deleted",1)};
 A.nc=function(){sheet('<h2>New competition or event</h2><div class="grid2"><div class="fld"><label>Type</label><select id="ckd"><option value="competition">Competition</option><option value="event">Event / Session</option></select></div><div class="fld"><label>Hours / effort</label><input id="cef" type="number" min="0" placeholder="e.g. 6"></div></div><div class="fld"><label>Name</label><input id="cn" placeholder="Hackathon, contest, workshop…"></div><div class="grid2"><div class="fld"><label>Organizer</label><input id="co"></div><div class="fld"><label>Date</label><input id="cdt" type="date" value="'+(selDay()||plus(7))+'"></div></div><div class="grid2"><div class="fld"><label>Time (optional)</label><input id="ctm" type="time"></div><div class="fld"><label>Venue / Platform</label><input id="cloc" placeholder="Online or place"></div></div><div class="fld"><label>Link</label><input id="cl" placeholder="https://"></div><div class="fld"><label>Details</label><input id="cdsc" placeholder="Short summary, tracks, notes"></div><div class="row"><button class="btn s" data-a="close">Cancel</button><button class="btn f1" data-a="sc">Save</button></div>')};
 A.sc=function(){var n=$("cn").value.trim();if(!n){toast("Add a name");return}var kd=$("ckd")?$("ckd").value:"competition";var c=newComp({name:n,kind:kd,org:$("co").value.trim(),time:$("ctm")?$("ctm").value:"",loc:$("cloc")?$("cloc").value.trim():"",desc:$("cdsc")?$("cdsc").value.trim():"",link:$("cl").value.trim(),eff:parseFloat($("cef").value)||0});addMs(c,kd=="event"?"Event":"Submission",$("cdt").value||plus(7));save();close();openComp(c.id)};
 A.cma=function(i){var c=getC(i),d=$("mdt").value;if(!c)return;if(!d){toast("Pick a date");return}addMs(c,$("mty").value,d);save();drawComp()};
@@ -587,7 +588,7 @@ A.nopen=function(i){openNote(i)};
 A.on=function(i){openNote(i)};
 A.ntag=function(i){ntag=ntag==i?"":i;render()};
 A.nclose=function(){if(REC)REC.stop();noteSave();cur=null;edClose(render)};
-A.ndel=function(){if(!cur)return;snap();var id=cur.id;S.notes=S.notes.filter(function(n){return n.id!=id});save();cur=null;edClose(render);toast("Note deleted",1)};
+A.ndel=function(){if(!cur)return;clearTimeout(tm);snap();var id=cur.id;S.notes=S.notes.filter(function(n){return n.id!=id});save();cur=null;edClose(render);toast("Note deleted",1)};
 A.npin=function(){noteSave();cur.pin=!cur.pin;save();drawNote()};
 A.nview=function(){noteSave();nv=nv?0:1;drawNote()};
 A.nclr=function(i){if(!cur)return;noteSave();cur.color=i||"";save();drawNote()};
