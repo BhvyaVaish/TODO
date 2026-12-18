@@ -9,7 +9,7 @@ import * as nat from "./native.js";
 const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => new Promise(r => setTimeout(r, ms));
 let user = null, sync = null, syncState = "off", syncErr = "", pendingN = 0, mode = localStorage.getItem("sk_mode") || "", auMode = "login", auErr = "", auInfo = "", auReset = false, auResetCode = "", authReady = false, busy = false;
 let beginSeq = 0, activeUid = "", startingUid = "";
-let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, shareBusy = {}, pendingInvites = [], pendingInviteCode = "", pendingSharePayload = null, shareReviewState = null;
+let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, shareBusy = {}, pendingInvites = [], pendingInviteCode = "", pendingSharePayload = null, shareReviewState = null, selTeammate = "";
 const delSharedKey = () => "sk_deleted_shared:" + ((user && user.uid) || "");
 let deletedShared = {}, pendingSharedDelTimers = {};
 function loadDeletedShared() {
@@ -560,6 +560,43 @@ function invitesHtml() {
     ).join("") +
     '</div>';
 }
+function savedTeammates() {
+  const list = W.S && W.S.set && Array.isArray(W.S.set.teammates) ? W.S.set.teammates : [];
+  return list.filter(m => m && m.email).map(m => ({ name: String(m.name || "").trim(), email: String(m.email || "").trim().toLowerCase() }));
+}
+function parseTeammateInput(rawEmail, rawName) {
+  let em = String(rawEmail || "").trim();
+  let nm = String(rawName || "").trim();
+  const m = em.match(/^([^<>]+?)\s*<([^<>\s]+@[^<>\s]+)>$/);
+  if (m) {
+    if (!nm) nm = m[1].trim().replace(/^["']|["']$/g, "");
+    em = m[2].trim();
+  }
+  return { email: em.toLowerCase(), name: nm };
+}
+function upsertSavedTeammate(rawEmail, rawName) {
+  const { email, name } = parseTeammateInput(rawEmail, rawName);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+  if (!W.S) return null;
+  W.S.set = W.S.set || {};
+  if (!Array.isArray(W.S.set.teammates)) W.S.set.teammates = [];
+  const idx = W.S.set.teammates.findIndex(m => m && String(m.email || "").trim().toLowerCase() === email);
+  if (idx >= 0) {
+    const cur = W.S.set.teammates[idx];
+    W.S.set.teammates[idx] = { name: name || String(cur.name || "").trim(), email };
+    return W.S.set.teammates[idx];
+  }
+  const rec = { name, email };
+  W.S.set.teammates.push(rec);
+  return rec;
+}
+function removeSavedTeammate(email) {
+  const clean = String(email || "").trim().toLowerCase();
+  if (!clean || !W.S || !W.S.set || !Array.isArray(W.S.set.teammates)) return false;
+  const before = W.S.set.teammates.length;
+  W.S.set.teammates = W.S.set.teammates.filter(m => !m || String(m.email || "").trim().toLowerCase() !== clean);
+  return W.S.set.teammates.length !== before;
+}
 function shareHtml(c) {
   if (!fb.shared) return "";
   let out = W.sec("Team &amp; sharing", c.sharedId ? ((c.members && c.members.length) || 1) + " joined" : "");
@@ -572,13 +609,28 @@ function shareHtml(c) {
   }
   const isOwner = !c.ownerUid || c.ownerUid === user.uid;
   const mems = (c.members && c.members.length) ? c.members : [{ uid: user.uid, email: user.email, role: "owner" }];
+  const saved = savedTeammates();
+  const activeSel = saved.some(m => m.email === selTeammate) ? selTeammate : "";
+  const selRec = saved.find(m => m.email === activeSel);
   return out +
     '<div class="row sp" style="flex-wrap:wrap;margin-bottom:8px">' +
       '<span>Invite code: <code>' + W.esc(c.shareCode || "") + '</code></span>' +
       '<div class="row" style="gap:6px"><button class="chip" data-a="ccodecopy" data-i="' + W.esc(c.shareCode || "") + '">copy code</button><button class="chip g" data-a="cinvcopy" data-i="' + W.esc(c.shareCode || "") + '">copy invite link</button></div>' +
     '</div>' +
     '<div style="margin-bottom:10px">' + mems.map(m => '<span class="chip" style="margin-right:6px">' + W.esc(m.email || m.uid) + (m.role === "owner" ? " (owner)" : "") + '</span>').join("") + '</div>' +
-    '<div class="row" style="margin-bottom:10px"><input id="cinv_em" type="email" data-ent placeholder="teammate@email.com"><button class="btn s" data-a="cinvsend" data-i="' + c.id + '">Invite</button></div>' +
+    (saved.length
+      ? '<div class="fld" style="margin:8px 0"><label for="cinv_sel">Saved teammates (autofill)</label><div class="row" style="gap:6px">' +
+          '<select id="cinv_sel" class="f1" style="font-size:13px;padding:9px 10px"><option value="">Choose saved teammate…</option>' +
+          saved.map(m => '<option value="' + W.esc(m.email) + '"' + (m.email === activeSel ? " selected" : "") + '>' + W.esc(m.name ? m.name + " · " + m.email : m.email) + '</option>').join("") +
+          '</select>' +
+          '<button type="button" id="cinv_del_btn" class="btn s" data-a="tmdel" style="padding:9px 12px"' + (activeSel ? "" : " disabled") + '>Delete</button>' +
+        '</div></div>'
+      : "") +
+    '<div class="fld" style="margin:8px 0"><label for="cinv_nm">Invite teammate</label>' +
+      '<div class="row" style="gap:6px;margin-bottom:6px"><input id="cinv_nm" class="f1" placeholder="Teammate name (optional)" value="' + W.esc(selRec ? selRec.name : "") + '"><button type="button" class="btn s" data-a="tmsave" style="padding:9px 12px">Save</button></div>' +
+      '<div class="row" style="gap:8px"><input id="cinv_em" type="email" list="cinv_dl" autocomplete="email" data-ent placeholder="teammate@email.com" value="' + W.esc(selRec ? selRec.email : "") + '"><button class="btn s" data-a="cinvsend" data-i="' + c.id + '">Invite</button></div>' +
+      '<datalist id="cinv_dl">' + saved.map(m => '<option value="' + W.esc(m.email) + '" label="' + W.esc(m.name ? m.name + " · " + m.email : m.email) + '"></option>').join("") + '</datalist>' +
+    '</div>' +
     '<div>' + (isOwner
       ? '<button class="ib" data-a="cunshare" data-i="' + c.id + '">Stop sharing</button>'
       : '<button class="ib" data-a="cleave" data-i="' + c.id + '">Leave team</button>') + '</div>';
@@ -617,20 +669,55 @@ A.cshare = async i => {
   } catch (e) { W.toast((e && e.message) || "Couldn’t share competition"); }
   finally { delete shareBusy[i]; }
 };
+A.tmsave = () => {
+  const { email, name } = parseTeammateInput($("cinv_em") && $("cinv_em").value, $("cinv_nm") && $("cinv_nm").value);
+  if (!email) { W.toast("Enter a teammate email first"); return; }
+  const rec = upsertSavedTeammate(email, name);
+  if (!rec) { W.toast("Enter a valid teammate email"); return; }
+  selTeammate = rec.email;
+  W.save();
+  if (W.dc && W.drawComp) W.drawComp();
+  W.toast("Saved teammate for autofill");
+};
+A.tmdel = () => {
+  const picked = ($("cinv_sel") && $("cinv_sel").value.trim().toLowerCase()) || selTeammate || (($("cinv_em") && $("cinv_em").value.trim().toLowerCase()) || "");
+  if (!picked || !savedTeammates().some(m => m.email === picked)) {
+    W.toast("Select a saved teammate to delete");
+    return;
+  }
+  removeSavedTeammate(picked);
+  if (selTeammate === picked) selTeammate = "";
+  if ($("cinv_em") && $("cinv_em").value.trim().toLowerCase() === picked) $("cinv_em").value = "";
+  if ($("cinv_nm")) $("cinv_nm").value = "";
+  W.save();
+  if (W.dc && W.drawComp) W.drawComp();
+  W.toast("Deleted saved teammate");
+};
 A.cinvsend = async i => {
   if (!fb.shared || !user) return;
-  const c = W.getC(i), em = ($("cinv_em") && $("cinv_em").value.trim()) || "";
+  const c = W.getC(i);
+  const { email: em, name: nm } = parseTeammateInput($("cinv_em") && $("cinv_em").value, $("cinv_nm") && $("cinv_nm").value);
   if (!c || !c.sharedId) return;
   if (!em) { W.toast("Enter a teammate email"); return; }
   const low = em.toLowerCase();
   if ((c.members || []).some(m => (m.email || "").toLowerCase() === low)) {
+    upsertSavedTeammate(low, nm);
+    W.save();
     W.toast("That teammate is already in the team");
     return;
   }
   try {
-    const r = await fb.shared.inviteEmail(c.sharedId, c.name, c.shareCode, em);
+    const r = await fb.shared.inviteEmail(c.sharedId, c.name, c.shareCode, low);
+    const savedRec = upsertSavedTeammate(low, nm);
+    if (savedRec && savedRec.name && Array.isArray(c.team) && !c.team.some(x => String(x || "").toLowerCase() === savedRec.name.toLowerCase())) {
+      c.team.push(savedRec.name);
+    }
+    selTeammate = "";
     if ($("cinv_em")) $("cinv_em").value = "";
-    W.toast(r && r.alreadySent ? "Invite already pending for " + em : "Invite sent to " + em);
+    if ($("cinv_nm")) $("cinv_nm").value = "";
+    W.save();
+    if (W.dc && W.drawComp) W.drawComp();
+    W.toast(r && r.alreadySent ? "Invite already pending for " + low : "Invite sent to " + low);
   } catch (e) { W.toast((e && e.message) || "Couldn’t send invite"); }
 };
 A.cinvacc = async i => {
@@ -1339,7 +1426,30 @@ W.SKH = {
   gcal: { sync: runGcalSync, state: () => ({ connected: gcalConnected(), err: gcalErr, stat: gcalStat }), setToken: setGcalTok },
   nat
 };
-document.addEventListener("input", e => { const t = e.target; if (t.dataset && t.dataset.ai) { const c = aiCfg(); c[t.dataset.ai] = t.value.trim(); aiSave(c); } });
+document.addEventListener("input", e => {
+  const t = e.target;
+  if (t.dataset && t.dataset.ai) { const c = aiCfg(); c[t.dataset.ai] = t.value.trim(); aiSave(c); return; }
+  if (t.id === "cinv_em") {
+    const parsed = parseTeammateInput(t.value, "");
+    const match = savedTeammates().find(m => m.email === parsed.email);
+    selTeammate = match ? match.email : "";
+    if (match && parsed.email !== t.value.trim()) t.value = match.email;
+    if (match && $("cinv_nm") && !$("cinv_nm").value.trim()) $("cinv_nm").value = match.name || "";
+    if ($("cinv_sel")) $("cinv_sel").value = selTeammate;
+    if ($("cinv_del_btn")) $("cinv_del_btn").disabled = !selTeammate;
+  }
+});
+document.addEventListener("change", e => {
+  const t = e.target;
+  if (t.id === "cinv_sel") {
+    const em = t.value.trim().toLowerCase();
+    selTeammate = em;
+    const match = savedTeammates().find(m => m.email === em);
+    if ($("cinv_em")) $("cinv_em").value = match ? match.email : "";
+    if ($("cinv_nm")) $("cinv_nm").value = match ? match.name : "";
+    if ($("cinv_del_btn")) $("cinv_del_btn").disabled = !match;
+  }
+});
 document.addEventListener("keydown", e => {
   if (e.key === "Enter" && e.target.tagName === "INPUT") {
     if (e.target.closest && e.target.closest("#au")) {

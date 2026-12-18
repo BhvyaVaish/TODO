@@ -73,9 +73,10 @@ function seed(){S={tasks:[],comps:[],goals:[],notes:[],chat:[{r:"a",x:"Hi, I’m
 function archivePause(g,endD){var f=g.pauseFrom||endD,u=endD||plus(-1);if(f&&u&&f<=u&&!(g.pauses||[]).some(function(p){return p.f==f&&p.u==u})){g.pauses=g.pauses||[];g.pauses.push({f:f,u:u,w:g.pauseWhy||""})}g.paused=0;g.pauseWhy="";g.pauseFrom="";g.pauseUntil=""}
 function isPausedOn(g,d){d=d||td();if(g.paused&&(!g.pauseFrom||d>=g.pauseFrom)&&(!g.pauseUntil||d<=g.pauseUntil))return true;return (g.pauses||[]).some(function(p){return d>=p.f&&d<=p.u})}
 function ens(){S.tasks=S.tasks||[];S.comps=S.comps||[];S.goals=S.goals||[];S.notes=S.notes||[];S.chat=S.chat||[];S.stats=S.stats||{};S.focus=S.focus||{};
- S.set=Object.assign({theme:"auto",fs:1,hap:1,rem:"09:00",qh:1,qs:"22:00",qe:"07:00",pin:"",seen:0,vault:{},gcalDismissed:{}},S.set||{});
+ S.set=Object.assign({theme:"auto",fs:1,hap:1,rem:"09:00",qh:1,qs:"22:00",qe:"07:00",pin:"",seen:0,vault:{},gcalDismissed:{},teammates:[]},S.set||{});
  S.set.vault=Object.assign({gh:"",demo:"",stack:"",bio:"",team:"",pitch:""},S.set.vault||{});
  if(!S.set.gcalDismissed||typeof S.set.gcalDismissed!=="object"||Array.isArray(S.set.gcalDismissed))S.set.gcalDismissed={};
+ if(!Array.isArray(S.set.teammates))S.set.teammates=[];else S.set.teammates=S.set.teammates.filter(function(m){return m&&m.email}).map(function(m){return{name:String(m.name||"").trim(),email:String(m.email||"").trim().toLowerCase()}});
  S.tasks.forEach(function(t,i){t.date=t.date||td();t.hist=t.hist||[];t.sub=t.sub||[];t.rep=t.rep||"";t.dur=t.dur||0;t.notes=t.notes||"";t.ord=t.ord==null?i:t.ord;t.link=t.link||"";t.time=t.time||"";t.done=!!t.done;t.rem=t.rem?1:0;t.remAt=t.remAt||0;t.nf=t.nf?1:0;if(!t.t&&t.text)t.t=t.text});
  S.comps.forEach(function(c){c.ms=c.ms||[];c.chk=c.chk||[];c.team=c.team||[];c.subs=c.subs||[];c.kind=c.kind||"competition";c.time=c.time||"";c.loc=c.loc||"";c.desc=c.desc||"";c.fee=c.fee||"";c.prize=c.prize||"";c.eff=c.eff||0;c.refl=c.refl||"";c.org=c.org||"";c.link=c.link||"";
   if(!c.ms.length&&c.date)c.ms.push({id:uid(),type:c.kind=="event"?"Event":"Submission",date:c.date,done:["Submitted","Result awaited","Won","Lost"].indexOf(c.status)>=0});

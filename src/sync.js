@@ -1,7 +1,7 @@
 // Local-first sync engine. Pure logic: all I/O goes through the injected adapter/storage.
 export const COLS = ["tasks", "comps", "goals", "notes"];
 const SKIP = { tasks: [], comps: [], goals: [], notes: ["ver"] };          // fields kept on-device only
-export const SYNC_SET_KEYS = ["theme", "fs", "hap", "rem", "qh", "qs", "qe", "seen", "vault", "gcalIn", "gcalDismissed"]; // settings that follow the account
+export const SYNC_SET_KEYS = ["theme", "fs", "hap", "rem", "qh", "qs", "qe", "seen", "vault", "gcalIn", "gcalDismissed", "teammates"]; // settings that follow the account
 const MAX_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 
 function sortKeys(v) {
