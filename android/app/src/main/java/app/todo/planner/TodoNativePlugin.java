@@ -1,0 +1,576 @@
+package app.todo.planner;
+
+import android.Manifest;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.CalendarContract;
+import android.provider.OpenableColumns;
+import android.util.Base64;
+import android.view.View;
+import android.view.Window;
+import androidx.annotation.NonNull;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
+import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
+import androidx.core.view.WindowInsetsControllerCompat;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Calendar;
+import java.util.TimeZone;
+import java.util.concurrent.Executor;
+import org.json.JSONArray;
+
+/**
+ * Built-in native Android capabilities for TODO:
+ * - Share-to-TODO (ACTION_SEND text, URLs, images, PDFs, .ics)
+ * - Widget / launcher shortcut actions & deep-link invite codes
+ * - Biometric unlock (Fingerprint / Face / Device Credential)
+ * - Phone CalendarContract sync (offline, no OAuth required)
+ * - Native file share/export (Backup JSON, Calendar .ics)
+ * - External browser opener & light/dark system bar sync
+ */
+@CapacitorPlugin(
+    name = "TodoNative",
+    permissions = {
+        @Permission(
+            alias = "calendar",
+            strings = { Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR }
+        )
+    }
+)
+public class TodoNativePlugin extends Plugin {
+    private static final int MAX_SHARE_BYTES = 12 * 1024 * 1024;
+    private static final Object LOCK = new Object();
+    private static JSObject pendingShare = null;
+    private static JSObject pendingAction = null;
+    private static String pendingInviteUrl = null;
+    private static TodoNativePlugin activeInstance = null;
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = this;
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (activeInstance == this) activeInstance = null;
+        super.handleOnDestroy();
+    }
+
+    static void dispatchShare(Context context, Intent intent) {
+        if (intent == null) return;
+        try {
+            String action = intent.getAction();
+            String type = intent.getType() != null ? intent.getType() : "";
+            String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+            String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+            JSObject payload = new JSObject();
+            payload.put("title", subject != null ? subject : "");
+            payload.put("text", text != null ? text : "");
+            payload.put("url", "");
+            JSONArray files = new JSONArray();
+
+            if (Intent.ACTION_SEND.equals(action)) {
+                Uri stream = extractStreamUri(intent);
+                if (stream != null) {
+                    JSObject fileObj = readUriToFileJson(context.getContentResolver(), stream, type);
+                    if (fileObj != null) files.put(fileObj);
+                }
+            }
+            payload.put("files", files);
+
+            boolean hasContent =
+                !payload.getString("title", "").isEmpty() ||
+                !payload.getString("text", "").isEmpty() ||
+                files.length() > 0;
+            if (!hasContent) return;
+
+            TodoNativePlugin inst;
+            synchronized (LOCK) {
+                pendingShare = payload;
+                inst = activeInstance;
+            }
+            if (inst != null) {
+                JSObject toEmit;
+                synchronized (LOCK) {
+                    toEmit = pendingShare;
+                    pendingShare = null;
+                }
+                if (toEmit != null) inst.notifyListeners("shareReceived", toEmit, true);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    static void dispatchShortcutAction(String action) {
+        if (action == null || action.trim().isEmpty()) return;
+        JSObject obj = new JSObject();
+        obj.put("action", action.trim());
+        TodoNativePlugin inst;
+        synchronized (LOCK) {
+            pendingAction = obj;
+            inst = activeInstance;
+        }
+        if (inst != null) {
+            JSObject toEmit;
+            synchronized (LOCK) {
+                toEmit = pendingAction;
+                pendingAction = null;
+            }
+            if (toEmit != null) inst.notifyListeners("shortcutAction", toEmit, true);
+        }
+    }
+
+    static void dispatchInviteUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return;
+        TodoNativePlugin inst;
+        synchronized (LOCK) {
+            pendingInviteUrl = url.trim();
+            inst = activeInstance;
+        }
+        if (inst != null) {
+            String u;
+            synchronized (LOCK) {
+                u = pendingInviteUrl;
+                pendingInviteUrl = null;
+            }
+            if (u != null) {
+                JSObject obj = new JSObject();
+                obj.put("url", u);
+                inst.notifyListeners("inviteUrl", obj, true);
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Uri extractStreamUri(Intent intent) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+        }
+        return intent.getParcelableExtra(Intent.EXTRA_STREAM);
+    }
+
+    private static JSObject readUriToFileJson(ContentResolver cr, Uri uri, String fallbackMime) {
+        try {
+            String mime = cr.getType(uri);
+            if (mime == null || mime.isEmpty()) mime = fallbackMime != null ? fallbackMime : "application/octet-stream";
+            String name = "shared-file";
+            long size = -1;
+            Cursor cursor = null;
+            try {
+                cursor = cr.query(uri, new String[] { OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE }, null, null, null);
+                if (cursor != null && cursor.moveToFirst()) {
+                    int nIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    int sIdx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                    if (nIdx >= 0 && !cursor.isNull(nIdx)) name = cursor.getString(nIdx);
+                    if (sIdx >= 0 && !cursor.isNull(sIdx)) size = cursor.getLong(sIdx);
+                }
+            } finally {
+                if (cursor != null) cursor.close();
+            }
+            if (size > MAX_SHARE_BYTES) return null;
+
+            InputStream in = cr.openInputStream(uri);
+            if (in == null) return null;
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int total = 0;
+            int read;
+            try {
+                while ((read = in.read(buf)) != -1) {
+                    total += read;
+                    if (total > MAX_SHARE_BYTES) return null;
+                    bos.write(buf, 0, read);
+                }
+            } finally {
+                in.close();
+            }
+            JSObject out = new JSObject();
+            out.put("name", name);
+            out.put("type", mime);
+            out.put("base64", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP));
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @PluginMethod
+    public void takePendingShare(PluginCall call) {
+        JSObject out;
+        synchronized (LOCK) {
+            out = pendingShare;
+            pendingShare = null;
+        }
+        JSObject ret = new JSObject();
+        ret.put("payload", out);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void takePendingAction(PluginCall call) {
+        JSObject out;
+        synchronized (LOCK) {
+            out = pendingAction;
+            pendingAction = null;
+        }
+        JSObject ret = new JSObject();
+        ret.put("action", out != null ? out.getString("action", "") : "");
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void takePendingInviteUrl(PluginCall call) {
+        String url;
+        synchronized (LOCK) {
+            url = pendingInviteUrl;
+            pendingInviteUrl = null;
+        }
+        JSObject ret = new JSObject();
+        ret.put("url", url != null ? url : "");
+        call.resolve(ret);
+    }
+
+    /* ---------------- Biometric Unlock ---------------- */
+
+    private int authFlags() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            return BiometricManager.Authenticators.BIOMETRIC_STRONG
+                | BiometricManager.Authenticators.BIOMETRIC_WEAK
+                | BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+        }
+        return BiometricManager.Authenticators.BIOMETRIC_WEAK;
+    }
+
+    @PluginMethod
+    public void biometricStatus(PluginCall call) {
+        BiometricManager bm = BiometricManager.from(getContext());
+        int strong = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG | BiometricManager.Authenticators.BIOMETRIC_WEAK);
+        int combined = bm.canAuthenticate(authFlags());
+        boolean bioReady = strong == BiometricManager.BIOMETRIC_SUCCESS;
+        boolean devReady = combined == BiometricManager.BIOMETRIC_SUCCESS;
+        JSObject ret = new JSObject();
+        ret.put("available", strong != BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE && strong != BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE);
+        ret.put("enrolled", devReady);
+        ret.put("biometric", bioReady);
+        ret.put("label", bioReady ? "Fingerprint / Face" : (devReady ? "Device lock" : ""));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void biometricAuthenticate(PluginCall call) {
+        final String title = call.getString("title", "Unlock TODO");
+        final String subtitle = call.getString("subtitle", "Confirm your identity to open your planner");
+        if (getActivity() == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            try {
+                Executor executor = ContextCompat.getMainExecutor(getContext());
+                BiometricPrompt prompt = new BiometricPrompt(
+                    getActivity(),
+                    executor,
+                    new BiometricPrompt.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                            JSObject ret = new JSObject();
+                            ret.put("ok", true);
+                            call.resolve(ret);
+                        }
+
+                        @Override
+                        public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                            JSObject ret = new JSObject();
+                            ret.put("ok", false);
+                            ret.put("code", errorCode);
+                            ret.put("error", errString.toString());
+                            call.resolve(ret);
+                        }
+
+                        @Override
+                        public void onAuthenticationFailed() {
+                            // Keep prompt open for retry; BiometricPrompt handles UI feedback.
+                        }
+                    }
+                );
+                BiometricPrompt.PromptInfo.Builder b = new BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(title)
+                    .setSubtitle(subtitle);
+                int flags = authFlags();
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    b.setAllowedAuthenticators(flags);
+                } else {
+                    b.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK);
+                    b.setNegativeButtonText("Use PIN");
+                }
+                prompt.authenticate(b.build());
+            } catch (Exception e) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("error", e.getMessage() != null ? e.getMessage() : "Biometric prompt unavailable");
+                call.resolve(ret);
+            }
+        });
+    }
+
+    /* ---------------- Phone CalendarContract Sync ---------------- */
+
+    private boolean hasCalendarPermission() {
+        return getPermissionState("calendar") == PermissionState.GRANTED;
+    }
+
+    @PluginMethod
+    public void calendarStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("available", true);
+        ret.put("granted", hasCalendarPermission());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestCalendarPermission(PluginCall call) {
+        if (hasCalendarPermission()) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("calendar", call, "calendarPermissionCallback");
+    }
+
+    @PermissionCallback
+    private void calendarPermissionCallback(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", hasCalendarPermission());
+        call.resolve(ret);
+    }
+
+    private long pickWritableCalendarId(ContentResolver cr) {
+        String[] proj = new String[] {
+            CalendarContract.Calendars._ID,
+            CalendarContract.Calendars.IS_PRIMARY,
+            CalendarContract.Calendars.VISIBLE,
+            CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL
+        };
+        String sel = CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL + " >= ? AND "
+            + CalendarContract.Calendars.VISIBLE + " = 1";
+        String[] args = new String[] { String.valueOf(CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR) };
+        Cursor c = null;
+        long fallback = -1;
+        try {
+            c = cr.query(CalendarContract.Calendars.CONTENT_URI, proj, sel, args, null);
+            if (c != null) {
+                while (c.moveToNext()) {
+                    long id = c.getLong(0);
+                    int primary = c.getInt(1);
+                    if (primary == 1) return id;
+                    if (fallback < 0) fallback = id;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return fallback;
+    }
+
+    private long toAllDayUtcMs(int year, int month1Based, int day) {
+        Calendar utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        utc.clear();
+        utc.set(year, month1Based - 1, day, 0, 0, 0);
+        return utc.getTimeInMillis();
+    }
+
+    @PluginMethod
+    public void upsertCalendarEvent(PluginCall call) {
+        if (!hasCalendarPermission()) {
+            call.reject("Calendar permission not granted");
+            return;
+        }
+        ContentResolver cr = getContext().getContentResolver();
+        String existingId = call.getString("id", "");
+        String title = call.getString("title", "TODO");
+        String desc = call.getString("description", "Added by TODO");
+        String loc = call.getString("location", "");
+        String dateStr = call.getString("date", "");
+        boolean allDay = call.getBoolean("allDay", true);
+        long startMs = call.getLong("startMs", 0L);
+        long endMs = call.getLong("endMs", 0L);
+
+        if (allDay && dateStr != null && dateStr.matches("\\d{4}-\\d{2}-\\d{2}")) {
+            String[] p = dateStr.split("-");
+            startMs = toAllDayUtcMs(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]));
+            endMs = startMs + 86400000L;
+        } else if (endMs <= startMs) {
+            endMs = startMs + 86400000L;
+        }
+
+        try {
+            long calId = pickWritableCalendarId(cr);
+            if (calId < 0) {
+                call.reject("No writable calendar found on this phone. Add a Google or local calendar first.");
+                return;
+            }
+            ContentValues values = new ContentValues();
+            values.put(CalendarContract.Events.TITLE, title);
+            values.put(CalendarContract.Events.DESCRIPTION, desc);
+            values.put(CalendarContract.Events.EVENT_LOCATION, loc);
+            values.put(CalendarContract.Events.DTSTART, startMs);
+            values.put(CalendarContract.Events.DTEND, endMs);
+            values.put(CalendarContract.Events.ALL_DAY, allDay ? 1 : 0);
+            values.put(CalendarContract.Events.EVENT_TIMEZONE, allDay ? "UTC" : TimeZone.getDefault().getID());
+
+            long eventId = -1;
+            if (existingId != null && !existingId.isEmpty()) {
+                try {
+                    long parsed = Long.parseLong(existingId);
+                    Uri updUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, parsed);
+                    int rows = cr.update(updUri, values, null, null);
+                    if (rows > 0) eventId = parsed;
+                } catch (Exception ignored) {
+                }
+            }
+            if (eventId < 0) {
+                values.put(CalendarContract.Events.CALENDAR_ID, calId);
+                Uri ins = cr.insert(CalendarContract.Events.CONTENT_URI, values);
+                if (ins == null) {
+                    call.reject("Failed to insert calendar event");
+                    return;
+                }
+                eventId = Long.parseLong(ins.getLastPathSegment());
+                // Add default 1-day and 1-hour alerts for new events
+                int[] mins = new int[] { 1440, 60 };
+                for (int m : mins) {
+                    ContentValues rv = new ContentValues();
+                    rv.put(CalendarContract.Reminders.EVENT_ID, eventId);
+                    rv.put(CalendarContract.Reminders.MINUTES, m);
+                    rv.put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT);
+                    try { cr.insert(CalendarContract.Reminders.CONTENT_URI, rv); } catch (Exception ignored) {}
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("id", String.valueOf(eventId));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage() != null ? e.getMessage() : "Calendar sync error");
+        }
+    }
+
+    @PluginMethod
+    public void deleteCalendarEvent(PluginCall call) {
+        if (!hasCalendarPermission()) {
+            call.resolve();
+            return;
+        }
+        String existingId = call.getString("id", "");
+        if (existingId == null || existingId.isEmpty()) {
+            call.resolve();
+            return;
+        }
+        try {
+            long parsed = Long.parseLong(existingId);
+            Uri uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, parsed);
+            getContext().getContentResolver().delete(uri, null, null);
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    /* ---------------- File Export, External Links & Theme Bars ---------------- */
+
+    @PluginMethod
+    public void shareFile(PluginCall call) {
+        String rawName = call.getString("filename", "todo-export.txt");
+        String content = call.getString("content", "");
+        String mime = call.getString("mimeType", "text/plain");
+        String safeName = rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (safeName.isEmpty()) safeName = "todo-export.txt";
+        try {
+            File dir = new File(getContext().getCacheDir(), "exports");
+            if (!dir.exists() && !dir.mkdirs()) {
+                call.reject("Could not prepare export folder");
+                return;
+            }
+            File out = new File(dir, safeName);
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                fos.write(content.getBytes(StandardCharsets.UTF_8));
+            }
+            Uri uri = FileProvider.getUriForFile(
+                getContext(),
+                getContext().getPackageName() + ".fileprovider",
+                out
+            );
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType(mime);
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.putExtra(Intent.EXTRA_SUBJECT, safeName);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(send, "Save or share " + safeName);
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(chooser);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage() != null ? e.getMessage() : "Could not export file");
+        }
+    }
+
+    @PluginMethod
+    public void openExternal(PluginCall call) {
+        String url = call.getString("url", "");
+        if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+            call.reject("Only http/https links can be opened externally");
+            return;
+        }
+        try {
+            Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(view);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("No browser found to open link");
+        }
+    }
+
+    @PluginMethod
+    public void setSystemBars(PluginCall call) {
+        final boolean dark = call.getBoolean("dark", false);
+        if (getActivity() == null) {
+            call.resolve();
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            try {
+                Window window = getActivity().getWindow();
+                int bg = dark ? 0xFF141C17 : 0xFFF5F2DD;
+                window.setStatusBarColor(bg);
+                window.setNavigationBarColor(bg);
+                View root = window.getDecorView().findViewById(android.R.id.content);
+                if (root != null) root.setBackgroundColor(bg);
+                WindowInsetsControllerCompat ctrl = new WindowInsetsControllerCompat(window, window.getDecorView());
+                ctrl.setAppearanceLightStatusBars(!dark);
+                ctrl.setAppearanceLightNavigationBars(!dark);
+            } catch (Exception ignored) {
+            }
+            call.resolve();
+        });
+    }
+}

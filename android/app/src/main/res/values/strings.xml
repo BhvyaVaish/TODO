@@ -4,5 +4,13 @@
     <string name="title_activity_main">TODO</string>
     <string name="package_name">app.todo.planner</string>
     <string name="custom_url_scheme">app.todo.planner</string>
-    <string name="widget_desc">Today's tasks and habits. Tap a circle to tick it off.</string>
+    <string name="widget_desc">Today\'s tasks, habits, and next deadline. Tap a circle to tick it off.</string>
+    <string name="sc_new_task_short">New task</string>
+    <string name="sc_new_task_long">Add a new task</string>
+    <string name="sc_rem_short">Remind me</string>
+    <string name="sc_rem_long">Set a quick reminder</string>
+    <string name="sc_focus_short">Focus timer</string>
+    <string name="sc_focus_long">Open Focus timer</string>
+    <string name="sc_dates_short">Dates</string>
+    <string name="sc_dates_long">Open competitions &amp; events</string>
 </resources>

@@ -3,12 +3,27 @@
 > A calm, local-first personal assistant and competition tracker built like a botanical field journal — designed for students competing in hackathons, contests, and olympiads.
 
 [![CI](https://img.shields.io/badge/CI-GitHub_Actions-1F2A22?style=flat-square&logo=github)](.github/workflows/ci.yml)
+[![Web](https://img.shields.io/badge/Web-todo--planned.vercel.app-4E6B4D?style=flat-square)](https://todo-planned.vercel.app)
 [![PWA](https://img.shields.io/badge/PWA-Offline_Ready-789575?style=flat-square)](public/manifest.webmanifest)
+[![Android](https://img.shields.io/badge/Android-TODO.apk-3E7D3A?style=flat-square&logo=android)](releases/TODO.apk)
 [![Firebase](https://img.shields.io/badge/Backend-Firebase_%2B_Node_SQLite-E9B93B?style=flat-square&logo=firebase)](firestore.rules)
-[![Vercel](https://img.shields.io/badge/Deploy-Vercel_Ready-1F2A22?style=flat-square&logo=vercel)](vercel.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-E0502F?style=flat-square)](LICENSE)
 
-TODO pulls scattered hackathon deadlines, daily tasks, goals, habits, notes, and team collaboration into a single fast, offline-first **Progressive Web App (PWA)** and **Android app (Capacitor 7)** with real-time cross-device sync.
+TODO pulls scattered hackathon deadlines, daily tasks, goals, habits, notes, and team collaboration into a single fast, offline-first **Web App**, **Progressive Web App (PWA)**, and **Android App (`TODO.apk`)** — all linked and synced in real time through the same account.
+
+---
+
+## Get TODO (All Synced Together)
+
+Sign in with the **same account** on any combination of the platforms below and your tasks, competitions, milestones, goals, habits, notes, submission vault snippets, saved teammates, settings, and deletions stay automatically synced across all of them.
+
+| Platform | How to get it | Key highlights |
+|---|---|---|
+| **Web App** | Open [todo-planned.vercel.app](https://todo-planned.vercel.app) | Instant browser access with Google Sign-In, Email/Password, and two-way Google Calendar sync. |
+| **PWA (Phone / Desktop)** | Install from Chrome, Edge, or Safari (*Add to Home Screen*) | Offline caching, quick-add shortcuts, and Share-to-TODO directly from supported browsers. |
+| **Android App (`TODO.apk`)** | Download [**TODO.apk** (Releases)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk) or [`releases/TODO.apk`](releases/TODO.apk) | Requires Android 6.0+. Adds an interactive home-screen widget, offline exact-alarm reminders with **Done / +5m Snooze**, built-in phone Calendar sync, native **Share-to-TODO** (links, text, posters, PDFs, `.ics`), **Fingerprint / Face unlock**, home-screen app shortcuts, dark/light system bars, and native file export. |
+
+> **Android Sign-In Note:** Sign in with the **same Email & Password** you use on the website/PWA to sync seamlessly across all three (Guest Mode keeps data on that device only). Native one-tap Google Sign-In requires bundling your Firebase `google-services.json` and registering your APK SHA-1 fingerprint in Firebase Console.
 
 ---
 
@@ -22,7 +37,7 @@ TODO pulls scattered hackathon deadlines, daily tasks, goals, habits, notes, and
 | **Notes** | Google Keep-style pinned/others cards with bold header separation, grid/list layout toggle, checklist mode (`[ ]` / `[x]`), collapsible **Submission Snippet Vault** (GitHub, Live Demo, Pitch, Stack, Team, Bio), entity linking, voice dictation, and local version history. |
 | **Ask (Assistant)** | Works out of the box in **Rule-based mode** (`Plan my day`, `What’s due this week?`, start-by dates, URL scraping) and optionally upgrades with **Gemini BYOK** (with confirmation cards — never mutates data without approval). |
 | **Auth & Sync** | **Google Sign-In**, **Email/Password**, and **Guest Mode** (zero-account local-first), backed by **Firebase Auth + Cloud Firestore** or the included **Node.js + SQLite + SSE** server, plus **Real-Time Two-Way Google Calendar Sync** (instant REST API push/pull on tasks, dates & deadlines). |
-| **PWA & Android** | Installable offline-capable PWA (`manifest.webmanifest` + Service Worker `sw.js`), plus Capacitor 7 Android wrapper with exact local alarms (`LocalNotifications`) and a native Java home-screen widget. |
+| **PWA & Android** | Installable offline-capable PWA (`manifest.webmanifest` + Service Worker `sw.js`), plus a full Capacitor 7 Android app (`releases/TODO.apk`) with interactive home-screen widget, offline exact alarms (**Done / +5m Snooze**), built-in `CalendarContract` sync, native **Share-to-TODO**, **Fingerprint / Face unlock**, app shortcuts, and native file export — all synced with the Web App & PWA. |
 
 ---
 
@@ -64,7 +79,7 @@ flowchart LR
 ```text
 TODO/
 ├── .github/workflows/ci.yml   # GitHub Actions CI (Vite production build + syntax checks)
-├── android/                   # Capacitor 7 Android project + Java home-screen widget
+├── android/                   # Capacitor 7 Android app (TodoNativePlugin, widget, shortcuts)
 ├── api/
 │   ├── extract-url.js         # Vercel Serverless Function for competition link parsing
 │   └── push.js                # Vercel Serverless Web Push config/test handler
@@ -77,6 +92,8 @@ TODO/
 │   ├── extras.js              # Reminder planner, widget snapshot & AI tool validation
 │   ├── manifest.webmanifest   # PWA manifest + app shortcuts + Share Target
 │   └── sw.js                  # Service Worker for offline caching, Web Push & Share Target
+├── releases/
+│   └── TODO.apk               # Ready-to-install Android debug APK (Android 6.0+)
 ├── server/                    # Optional standalone Node.js + SQLite + SSE backend
 │   ├── app.js                 # HTTP/SSE router, CORS, rate limiting & static serving
 │   ├── auth.js                # scrypt password hashing & revocable bearer sessions
@@ -187,8 +204,20 @@ To enable natural-language AI conversations and link parsing via Gemini:
 
 ---
 
-## Android Build (Capacitor 7)
+## Android App (`TODO.apk`) & Build (Capacitor 7)
 
+### Download & Install
+Download [`releases/TODO.apk`](releases/TODO.apk) (or grab it from the [latest GitHub Release](https://github.com/BhvyaVaish/TODO/releases/latest)), transfer it to your Android phone (Android 6.0+), allow *Install unknown apps* when prompted, and sign in with the same account used on the website/PWA so everything stays synced.
+
+### Android-Exclusive Capabilities
+- **Interactive Home-Screen Widget:** Today's tasks and habits with a `done/total` counter, one-tap check-off (syncs back to app & cloud on resume), closest upcoming competition/event banner, quick `+` button, refresh button, midnight rollover, and automatic Light/Dark mode.
+- **Offline Exact-Alarm Reminders:** Scheduled locally via `LocalNotifications` (`SCHEDULE_EXACT_ALARM`, `allowWhileIdle`, restored across reboots) with **Done** and **+5m Snooze** buttons right on the notification.
+- **Built-in Phone Calendar Sync:** Toggle **Sync dates to my phone Calendar app** under **You → Reminders** to sync active competition milestones and goal deadlines directly into Android's `CalendarContract` (Google/Samsung Calendar) offline with 1-day and 1-hour alerts — no extra add-on or OAuth popup required.
+- **Native Share-to-TODO:** Share links, text, posters/images, PDFs, or `.ics` files from any Android app directly into TODO (even from a cold start or while locked).
+- **Biometric Unlock:** Fingerprint / Face / Device Credential unlock (via AndroidX BiometricPrompt) paired with your local 4-digit PIN under **You → App lock**.
+- **App Shortcuts & Native UX:** Long-press launcher shortcuts (*New task*, *Remind me*, *Focus timer*, *Dates*), edge-to-edge Light/Dark status & navigation bars, back-button hierarchy, external browser handoff, and native Save/Share sheets for `.json` backups and `.ics` exports.
+
+### Building from Source
 Requires **Android Studio Ladybug (2024.2)+**, **Android SDK 35**, and **JDK 21**:
 
 ```bash
@@ -198,12 +227,7 @@ npx cap open android
 ```
 
 - **Local Alarms & Widget:** Grant notifications and exact alarms under **You → Reminders**, and add the **TODO** widget from your Android home screen.
-- **Optional Phone Calendar Sync:**
-  ```bash
-  npm i @ebarooni/capacitor-calendar@^7.5.0
-  ```
-  Add `READ_CALENDAR` and `WRITE_CALENDAR` permissions to `android/app/src/main/AndroidManifest.xml`, run `npm run sync`, and toggle **Add dates to my phone calendar** in **You → Reminders**.
-- **Native Google Sign-In Note:** Email/Password and Guest Mode work directly inside Capacitor's WebView; native Google OAuth inside an Android APK requires adding `@capacitor-firebase/authentication` and registering your SHA-1 fingerprint in Firebase Console.
+- **Native Google Sign-In Note:** Email/Password and Guest Mode work directly inside the APK and sync the exact same Firebase account as Web/PWA; native one-tap Google OAuth requires adding `@capacitor-firebase/authentication`, bundling `google-services.json`, and registering your SHA-1 fingerprint in Firebase Console.
 
 ---
 

@@ -53,6 +53,30 @@ final class WidgetStore {
         return out;
     }
 
+    /** Optional upcoming competition/event deadline summary label. */
+    static synchronized String nextDeadlineLabel(Context c) {
+        JSONObject snap = snapshot(c);
+        if (snap == null) return "";
+        JSONObject next = snap.optJSONObject("next");
+        if (next == null) return "";
+        String date = next.optString("date", "");
+        String name = next.optString("name", "");
+        String type = next.optString("type", "");
+        if (date.isEmpty() || name.isEmpty()) return "";
+        try {
+            SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            Date target = fmt.parse(date);
+            Date now = fmt.parse(today());
+            if (target == null || now == null) return "";
+            long diffDays = Math.round((target.getTime() - now.getTime()) / 86400000.0);
+            if (diffDays < 0) return "";
+            String when = diffDays == 0 ? "today" : diffDays == 1 ? "tomorrow" : "in " + diffDays + "d";
+            return "Next: " + name + (type.isEmpty() ? "" : " · " + type) + " (" + when + ")";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     /** {done, total} for the header. */
     static synchronized int[] counts(Context c) {
         int done = 0, total = 0;

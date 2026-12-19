@@ -24,7 +24,7 @@
         android:layout_weight="1"
         android:ellipsize="end"
         android:maxLines="2"
-        android:textColor="#1F2A22"
+        android:textColor="@color/sk_widget_ink"
         android:textSize="15sp" />
 
     <TextView
@@ -33,6 +33,6 @@
         android:layout_height="wrap_content"
         android:layout_marginStart="8dp"
         android:fontFamily="monospace"
-        android:textColor="#5F6F61"
+        android:textColor="@color/sk_widget_muted"
         android:textSize="11sp" />
 </LinearLayout>

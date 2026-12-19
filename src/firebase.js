@@ -1,6 +1,24 @@
 import { firebaseConfig } from "./firebase-config.js";
-import { createApiBackend } from "./api.js";
+import { createApiBackend, getServerUrl } from "./api.js";
 import { GCAL_SCOPE } from "./gcal.js";
+import { Capacitor } from "@capacitor/core";
+
+export const DEFAULT_PUBLIC_WEB_URL = "https://todo-planned.vercel.app";
+export function getPublicWebUrl() {
+  const custom = getServerUrl();
+  if (custom) return custom;
+  const envUrl = (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_API_URL) || "";
+  if (envUrl) return String(envUrl).trim().replace(/\/+$/, "");
+  if (Capacitor.isNativePlatform()) return DEFAULT_PUBLIC_WEB_URL;
+  if (typeof location !== "undefined" && /^https?:/i.test(location.protocol)) return location.origin;
+  return DEFAULT_PUBLIC_WEB_URL;
+}
+function apiBaseUrl() {
+  const custom = getServerUrl();
+  if (custom) return custom;
+  if (Capacitor.isNativePlatform()) return DEFAULT_PUBLIC_WEB_URL;
+  return "";
+}
 
 const fbConfigured = !!firebaseConfig.apiKey && !/^YOUR_/.test(firebaseConfig.apiKey);
 
@@ -145,7 +163,7 @@ function createLazyFirebase() {
     signOut: async () => (await init()).authMod.signOut(auth),
     settle: async () => { const { fsMod } = await init(); return fsMod.waitForPendingWrites(db); },
     async extractUrl(url, today) {
-      const res = await fetch("/api/extract-url", {
+      const res = await fetch(apiBaseUrl() + "/api/extract-url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url, today })

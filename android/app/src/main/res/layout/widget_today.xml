@@ -12,15 +12,16 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingBottom="6dp">
+        android:paddingBottom="4dp">
 
         <TextView
+            android:id="@+id/widget_title"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:fontFamily="serif"
             android:text="Today"
-            android:textColor="#1F2A22"
+            android:textColor="@color/sk_widget_ink"
             android:textSize="20sp"
             android:textStyle="italic" />
 
@@ -28,10 +29,49 @@
             android:id="@+id/widget_count"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
             android:fontFamily="monospace"
-            android:textColor="#5F6F61"
+            android:textColor="@color/sk_widget_muted"
             android:textSize="12sp" />
+
+        <ImageButton
+            android:id="@+id/widget_refresh"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginEnd="2dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="Refresh widget"
+            android:padding="4dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_refresh" />
+
+        <ImageButton
+            android:id="@+id/widget_add"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:background="@drawable/widget_chip_bg"
+            android:contentDescription="Add new task"
+            android:padding="4dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_add" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/widget_next"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="4dp"
+        android:background="@drawable/widget_chip_bg"
+        android:ellipsize="end"
+        android:fontFamily="monospace"
+        android:maxLines="1"
+        android:paddingStart="8dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="4dp"
+        android:textColor="@color/sk_widget_ink"
+        android:textSize="11sp"
+        android:visibility="gone" />
 
     <ListView
         android:id="@+id/widget_list"
@@ -48,6 +88,6 @@
         android:layout_weight="1"
         android:gravity="center"
         android:text="Nothing planned today.\nTap to open TODO."
-        android:textColor="#5F6F61"
+        android:textColor="@color/sk_widget_muted"
         android:textSize="14sp" />
 </LinearLayout>

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_add"
+        android:shortcutId="new_task"
+        android:shortcutLongLabel="@string/sc_new_task_long"
+        android:shortcutShortLabel="@string/sc_new_task_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="app.todo.planner://open?shortcut=new_task"
+            android:targetClass="app.todo.planner.MainActivity"
+            android:targetPackage="app.todo.planner" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_alarm"
+        android:shortcutId="quick_rem"
+        android:shortcutLongLabel="@string/sc_rem_long"
+        android:shortcutShortLabel="@string/sc_rem_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="app.todo.planner://open?shortcut=quick_rem"
+            android:targetClass="app.todo.planner.MainActivity"
+            android:targetPackage="app.todo.planner" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_focus"
+        android:shortcutId="focus"
+        android:shortcutLongLabel="@string/sc_focus_long"
+        android:shortcutShortLabel="@string/sc_focus_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="app.todo.planner://open?shortcut=focus"
+            android:targetClass="app.todo.planner.MainActivity"
+            android:targetPackage="app.todo.planner" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_dates"
+        android:shortcutId="dates"
+        android:shortcutLongLabel="@string/sc_dates_long"
+        android:shortcutShortLabel="@string/sc_dates_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="app.todo.planner://open?shortcut=dates"
+            android:targetClass="app.todo.planner.MainActivity"
+            android:targetPackage="app.todo.planner" />
+    </shortcut>
+</shortcuts>

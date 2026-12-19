@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="sk_icon_bg">#E5E8CE</color>
+    <color name="sk_paper">#141C17</color>
+    <color name="sk_widget_bg">#1E2B23</color>
+    <color name="sk_widget_border">#E5E8CE</color>
+    <color name="sk_widget_ink">#E5E8CE</color>
+    <color name="sk_widget_muted">#8FA391</color>
+    <color name="sk_widget_accent">#E0502F</color>
+    <color name="sk_widget_chip">#2D4233</color>
+</resources>

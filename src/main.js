@@ -1,5 +1,5 @@
 import { createSync, hash } from "./sync.js";
-import { fb, authMessage } from "./firebase.js";
+import { fb, authMessage, getPublicWebUrl } from "./firebase.js";
 import { getServerUrl, setServerUrl } from "./api.js";
 import { askGemini, extractFromUrl, extractFromFile, testKey, DEFAULT_MODEL } from "./ai.js";
 import { bytesToBase64, decodeUtf8, detectQrUrlFromImage, extractPdfFallbackText, isIcsFile, isTextLikeFile, normalizeAiMeta, parseIcsEvents, prepareImageForUpload, readPendingShare } from "./share.js";
@@ -9,7 +9,7 @@ import * as nat from "./native.js";
 const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => new Promise(r => setTimeout(r, ms));
 let user = null, sync = null, syncState = "off", syncErr = "", pendingN = 0, mode = localStorage.getItem("sk_mode") || "", auMode = "login", auErr = "", auInfo = "", auReset = false, auResetCode = "", authReady = false, busy = false;
 let beginSeq = 0, activeUid = "", startingUid = "";
-let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, shareBusy = {}, pendingInvites = [], pendingInviteCode = "", pendingSharePayload = null, shareReviewState = null, selTeammate = "";
+let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, shareBusy = {}, pendingInvites = [], pendingInviteCode = "", pendingSharePayload = null, pendingShortcutAction = "", shareReviewState = null, selTeammate = "";
 const delSharedKey = () => "sk_deleted_shared:" + ((user && user.uid) || "");
 let deletedShared = {}, pendingSharedDelTimers = {};
 function loadDeletedShared() {
@@ -219,6 +219,7 @@ function applySharedComp(sc, silent) {
     reconcileCompTasks(c);
     W.ens(); W.persistLocal();
     sharedKnown[sc.sharedId] = sharedHash(c);
+    nat.scheduleSoon();
     if (!silent) { if (W.dc === c.id) W.drawComp(); W.render(); }
     return c;
   }
@@ -237,6 +238,7 @@ function applySharedComp(sc, silent) {
     reconcileCompTasks(c);
     W.ens(); W.persistLocal();
     sharedKnown[sc.sharedId] = sharedHash(c);
+    nat.scheduleSoon();
   } else if (metaChanged) {
     W.persistLocal();
   }
@@ -249,6 +251,7 @@ function removeSharedMeta(sharedId) {
   delete c.sharedId; delete c.shareCode; delete c.ownerUid; delete c.members;
   delete sharedKnown[sharedId];
   if (W.save) W.save(); else W.persistLocal();
+  nat.scheduleSoon();
   if (W.dc === c.id) W.drawComp();
   W.render();
 }
@@ -369,6 +372,7 @@ function makeSync(uid) {
     changed: () => {
       if (W.cur) { const n = W.getN(W.cur.id); if (n) W.cur = n; }
       W.applySet && W.applySet();
+      nat.scheduleSoon();
       W.render();
       if (W.dc && W.getC && W.getC(W.dc) && W.drawComp) {
         const ae = typeof document !== "undefined" ? document.activeElement : null;
@@ -386,7 +390,7 @@ function makeSync(uid) {
   });
 }
 function wipeLocal() {
-  const set = W.S.set; W.S = { tasks: [], comps: [], goals: [], notes: [], chat: [], stats: {}, focus: {}, set }; W.ens(); W.persistLocal(); W.render(1);
+  const set = W.S.set; W.S = { tasks: [], comps: [], goals: [], notes: [], chat: [], stats: {}, focus: {}, set }; W.ens(); W.persistLocal(); nat.scheduleSoon(); W.render(1);
 }
 async function maybeConsumeGcalToken(u) {
   if (!fb.consumeGoogleToken) return;
@@ -424,6 +428,7 @@ async function begin(u) {
   await maybeConsumeGcalToken(u);
   if (seq !== beginSeq || !user || user.uid !== u.uid) return;
   nat.scheduleSoon(); W.render();
+  if (pendingShortcutAction) runShortcutAction(pendingShortcutAction);
 }
 function onUser(u) {
   authReady = true; user = u;
@@ -481,9 +486,14 @@ function showGate() { if (!fb.configured) return; auErr = ""; auInfo = ""; auRes
 function hideGate() { $("au").className = ""; $("au").innerHTML = ""; auReset = false; auInfo = ""; }
 A.aumode = i => { auMode = i; auErr = ""; drawGate(); };
 A.aushow = () => { showGate(); };
-A.auguest = () => { mode = "guest"; localStorage.setItem("sk_mode", "guest"); hideGate(); W.render(); drainPendingShare(); };
+A.auguest = () => { mode = "guest"; localStorage.setItem("sk_mode", "guest"); hideGate(); W.render(); drainPendingShare(); if (pendingShortcutAction) runShortcutAction(pendingShortcutAction); };
 A.augoogle = async () => {
   if (busy) return;
+  if (nat.isNative) {
+    auErr = "Use Email & Password (or Guest mode) in the Android app — it syncs the exact same Firebase account with the website and PWA. Native one-tap Google Sign-In can be added later by registering your APK SHA-1 and google-services.json in Firebase Console.";
+    drawGate();
+    return;
+  }
   if (!fb.signInWithGoogle) {
     auErr = "Google Sign-In requires Firebase Auth config in src/firebase-config.js (and enabling Google in Firebase Console). Email/password and Guest mode work right now.";
     drawGate();
@@ -748,7 +758,8 @@ A.ccodecopy = code => {
   catch { W.xSheet("Invite code", "Share this code with your teammates.", code); }
 };
 A.cinvcopy = code => {
-  const link = location.origin + location.pathname + "?invite=" + encodeURIComponent(code);
+  const base = nat.isNative ? getPublicWebUrl() + "/" : location.origin + location.pathname;
+  const link = base + "?invite=" + encodeURIComponent(code);
   try { navigator.clipboard.writeText(link).then(() => W.toast("Invite link copied"), () => W.xSheet("Invite link", "Send this link to your teammates.", link)); }
   catch { W.xSheet("Invite link", "Send this link to your teammates.", link); }
 };
@@ -1085,6 +1096,7 @@ async function handleIncomingShare(payload) {
 
 function drainPendingShare() {
   if (!pendingSharePayload) return;
+  if ($("lk") && $("lk").classList.contains("o")) return;
   if (fb.configured && !user && mode !== "guest") return;
   const p = pendingSharePayload;
   pendingSharePayload = null;
@@ -1148,9 +1160,12 @@ A.aitest = async () => {
 
 /* ---------------- panels in the You tab ---------------- */
 function serverCfgHtml() {
-  if (fb.mode !== "server") return "";
+  if (fb.mode !== "server" && !nat.isNative) return "";
   if (!nat.isNative && !getServerUrl()) return "";
-  return '<div class="fld" style="margin-top:10px"><label>Backend server URL</label><div class="row"><input id="srv_url" value="' + W.esc(getServerUrl()) + '" placeholder="https://your-todo-server"><button class="btn s" data-a="srvsave">Save</button></div></div>';
+  const label = fb.mode === "server" ? "Backend server URL" : "Web app & link fetcher URL";
+  const ph = fb.mode === "server" ? "https://your-todo-server" : "https://todo-planned.vercel.app";
+  return '<div class="fld" style="margin-top:10px"><label>' + label + '</label><div class="row"><input id="srv_url" value="' + W.esc(getServerUrl()) + '" placeholder="' + ph + '"><button class="btn s" data-a="srvsave">Save</button></div>' +
+    (nat.isNative && fb.mode === "firebase" ? '<div class="mu" style="margin-top:4px">Leave blank to use <code>' + W.esc(getPublicWebUrl()) + '</code> for Share-to-TODO link extraction and team invite links.</div>' : "") + '</div>';
 }
 function pwaHtml() {
   if (nat.isNative) return "";
@@ -1209,9 +1224,10 @@ function remHtml() {
   }
   const r = nat.rem, on = r.perm === "granted";
   return '<div class="gn2"><div class="row sp"><span>Notifications</span><b>' + (on ? "allowed" : r.perm === "denied" ? "blocked" : "not allowed yet") + '</b></div>' +
-    (on ? '<div class="row sp" style="margin-top:6px"><span>Exact alarms</span><b>' + (r.exact === "granted" ? "on" : "off") + '</b></div><div class="mu" style="margin-top:6px">' + r.count + ' reminder' + (r.count == 1 ? "" : "s") + ' scheduled for the next 14 days.</div>' : "") +
+    (on ? '<div class="row sp" style="margin-top:6px"><span>Exact alarms</span><b>' + (r.exact === "granted" ? "on" : "off") + '</b></div><div class="mu" style="margin-top:6px">' + r.count + ' reminder' + (r.count == 1 ? "" : "s") + ' scheduled offline for the next 14 days (with Done &amp; +5m Snooze actions).</div>' : "") +
     '<div class="row" style="margin-top:10px;flex-wrap:wrap">' + (on ? "" : '<button class="btn" data-a="remperm">Allow notifications</button>') + (on && r.exact !== "granted" ? '<button class="btn s" data-a="remexact">Allow exact alarms</button>' : "") + (on ? '<button class="btn s" data-a="remtest">Send a test</button>' : "") + '</div>' +
-    '<label class="sw" style="margin-top:10px"><input type="checkbox" data-a="calsync"' + (nat.calEnabled() ? " checked" : "") + '> Add dates to my phone calendar</label></div>';
+    '<label class="sw" style="margin-top:10px"><input type="checkbox" data-a="calsync"' + (nat.calEnabled() ? " checked" : "") + '> Sync dates to my phone Calendar app</label>' +
+    '<div class="mu" style="margin-top:2px">Works offline using Android’s built-in Calendar (Google / Samsung Calendar) with 1-day &amp; 1-hour alerts — no OAuth needed.</div></div>';
 }
 function urlB64ToU8(b64) {
   const pad = "=".repeat((4 - (b64.length % 4)) % 4);
@@ -1307,6 +1323,10 @@ A.pushtest = async () => {
   } catch (e) { W.toast((e && e.message) || "Push test failed"); }
 };
 function gcalHtml() {
+  if (nat.isNative) {
+    return '<div class="gn2"><div class="row sp"><span>Calendar sync</span><b>Built-in (Android)</b></div>' +
+      '<div class="mu" style="margin-top:4px">Use <b>Sync dates to my phone Calendar app</b> under <b>Reminders</b> below to sync milestones and goal deadlines straight to Google Calendar / Samsung Calendar offline without a web OAuth popup.</div></div>';
+  }
   const conn = gcalConnected(), wasOn = gcalWasOn(), canOAuth = !!(fb && fb.connectGoogleCalendar);
   const calUrl = fb.calendarFeedUrl ? fb.calendarFeedUrl() : "";
   const syncedTxt = gcalStat.lastAt ? new Date(gcalStat.lastAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "";
@@ -1387,10 +1407,55 @@ A.remexact = async () => { await nat.openExact(); };
 A.remtest = async () => { try { await nat.testNotification(); W.toast("Test reminder in 10 seconds. You can close the app."); } catch (e) { W.toast("Couldn’t schedule the test"); } };
 A.calsync = async (i, b) => { try { await nat.setCalEnabled(b.checked); W.toast(b.checked ? "Calendar sync on" : "Calendar sync off"); } catch (e) { b.checked = false; W.toast(e.message); } };
 
+function syncThemeBars(pref) {
+  if (!nat.isNative) return;
+  const th = pref || (W.S && W.S.set && W.S.set.theme) || "auto";
+  const dark = th === "dark" || (th === "auto" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
+  nat.setSystemBars(dark);
+}
+function runShortcutAction(act) {
+  if (!act || !W.S) return;
+  const locked = ($("lk") && $("lk").classList.contains("o")) || ($("au") && $("au").classList.contains("o"));
+  if (locked) { pendingShortcutAction = act; return; }
+  pendingShortcutAction = "";
+  if (act === "new_task") { W.tab = "today"; W.render(1); setTimeout(() => { A.nt && A.nt(); }, 80); }
+  else if (act === "quick_rem") { W.tab = "today"; W.render(1); setTimeout(() => { A.rm && A.rm(); }, 80); }
+  else if (act === "focus") { W.render(); setTimeout(() => { A.focus && A.focus(); }, 80); }
+  else if (act === "dates") { W.tab = "comps"; W.render(1); }
+  else if (act === "goals") { W.tab = "goals"; W.render(1); }
+  else if (act === "notes") { W.tab = "notes"; W.render(1); }
+}
+function handleInviteUrl(rawUrl) {
+  const s = String(rawUrl || "");
+  let code = "";
+  try {
+    const u = new URL(s);
+    code = (u.searchParams.get("invite") || u.searchParams.get("code") || "").trim().toUpperCase();
+  } catch {}
+  if (!code) {
+    const m = s.toUpperCase().match(/SK-[A-Z0-9]{4,10}/);
+    code = m ? m[0] : "";
+  }
+  if (!code) return;
+  pendingInviteCode = code;
+  try { sessionStorage.setItem("sk_pending_invite", code); } catch {}
+  if (user && fb.shared) joinPendingInviteIfAny();
+  else if (authReady) showGate();
+}
+
 /* ---------------- wiring ---------------- */
 W.SKH = {
   native: nat.isNative, sync: null, ai, aiReady, cards,
   invitesHtml, shareHtml,
+  publicUrl: getPublicWebUrl,
+  bioAvailable: () => !!nat.bio.available,
+  bioEnrolled: () => !!nat.bio.enrolled,
+  bioLabel: () => nat.bio.label || "Fingerprint / Face",
+  bioAuth: () => nat.biometricAuth("Unlock TODO", "Confirm your identity to open your planner"),
+  shareFile: (fn, content, mime) => nat.shareFile(fn, content, mime),
+  openExternal: url => nat.openExternal(url),
+  syncTheme: pref => syncThemeBars(pref),
+  onUnlocked: () => { drainPendingShare(); if (pendingShortcutAction) runShortcutAction(pendingShortcutAction); },
   extractUrl: u => extractUrlDetails(u),
   importFile: (file, extraText) => handleIncomingShare({ text: extraText || "", files: file ? [file] : [] }),
   handleShare: payload => handleIncomingShare(payload),
@@ -1503,7 +1568,23 @@ addEventListener("focus", () => {
 setInterval(() => {
   if (gcalConnected() && (typeof document === "undefined" || !document.hidden)) runGcalSync({ pull: true }).catch(() => {});
 }, 30000);
-nat.initNative({ onResume: () => { if (sync) { sync.flush(); sync.setStatus(); } } });
+nat.initNative({
+  onResume: () => {
+    flushAll();
+    checkSharedInbox();
+    if (pendingShortcutAction) runShortcutAction(pendingShortcutAction);
+  },
+  onShare: payload => {
+    if (!payload) return;
+    pendingSharePayload = payload;
+    drainPendingShare();
+    if (fb.configured && !user && mode !== "guest" && authReady) showGate();
+  },
+  onAction: act => runShortcutAction(act),
+  onInviteUrl: url => handleInviteUrl(url),
+  onBack: () => (W.handleBack ? W.handleBack() : false)
+});
+syncThemeBars();
 if (typeof window !== "undefined" && "launchQueue" in window && window.launchQueue && typeof window.launchQueue.setConsumer === "function") {
   window.launchQueue.setConsumer(async launchParams => {
     if (!launchParams || !Array.isArray(launchParams.files) || !launchParams.files.length) return;

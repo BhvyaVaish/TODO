@@ -19,10 +19,12 @@ function planReminders(H,nowMs){H=H||14;var out=[],t0=nowMs||Date.now(),s=S.set,
   if(n<0){for(i=0;i<3;i++){var od=dayOff(i);if(!goalPausedOn(g,od))add("g:"+g.id+":od"+i,g.t,"Overdue · pick one small step today",atTime(od,gWhen),gSoft)}return}
   d=g.next>today?g.next:today;var c=cad(g),guard=0;while(d<=g.due&&d<=end&&guard++<40){if(!goalPausedOn(g,d))add("g:"+g.id+":"+d,g.t,"Time for a step · due "+fdate(g.due)+" ("+progOf(g)+"% done)",atTime(d,gWhen),gSoft);d=plus(c,d)}});
  out.sort(function(a,b){return a.at-b.at});var seen={};return out.filter(function(x){if(seen[x.key])return false;seen[x.key]=1;return true}).slice(0,120)}
-function widgetSnapshot(){var okT=typeof activeCompTask=="function"?activeCompTask:function(){return true},out={v:1,gen:Date.now(),days:{}},i;for(i=0;i<3;i++){var d=plus(i),items=[];
+function widgetSnapshot(){var okT=typeof activeCompTask=="function"?activeCompTask:function(){return true},out={v:1,gen:Date.now(),days:{},next:null},i;for(i=0;i<3;i++){var d=plus(i),items=[];
  sortT(S.tasks.filter(function(t){return okT(t)&&(t.rep?matches(t,d):(t.date==d||(i==0&&t.date<d&&!t.done)))})).slice(0,12).forEach(function(t){items.push({k:"t",id:t.id,x:t.t,tm:t.time||"",dn:isDone(t,d)?1:0})});
  S.goals.filter(function(g){return isHab(g)&&!goalPausedOn(g,d)&&(schedDue(g,d)||g.hist.indexOf(d)>=0)}).slice(0,6).forEach(function(g){items.push({k:"h",id:g.id,x:g.t,tm:g.time||"",dn:g.hist.indexOf(d)>=0?1:0})});
- out.days[d]={items:items}}return JSON.stringify(out)}
+ out.days[d]={items:items}}
+ if(typeof upcoming=="function"){var nx=upcoming(60)[0];if(nx&&nx.c&&nx.m)out.next={name:nx.c.name,type:nx.m.type,date:nx.m.date}}
+ return JSON.stringify(out)}
 function applyWidgetToggle(p){var d=p.date,k;
  if(p.k=="t"){var t=getT(p.id);if(!t)return false;if(isDone(t,d)==!!p.done)return false;
   if(t.rep){k=t.hist.indexOf(d);if(p.done&&k<0)t.hist.push(d);else if(!p.done&&k>=0)t.hist.splice(k,1)}

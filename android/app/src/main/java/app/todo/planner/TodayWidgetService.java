@@ -6,6 +6,7 @@ import android.text.SpannableString;
 import android.text.style.StrikethroughSpan;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
+import androidx.core.content.ContextCompat;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONObject;
@@ -40,7 +41,9 @@ public class TodayWidgetService extends RemoteViewsService {
             SpannableString label = new SpannableString(text);
             if (done) label.setSpan(new StrikethroughSpan(), 0, label.length(), 0);
             rv.setTextViewText(R.id.item_text, label);
-            rv.setTextColor(R.id.item_text, done ? 0xFF8A9A8C : 0xFF1F2A22);
+            int colorRes = done ? R.color.sk_widget_muted : R.color.sk_widget_ink;
+            rv.setTextColor(R.id.item_text, ContextCompat.getColor(ctx, colorRes));
+            rv.setTextColor(R.id.item_time, ContextCompat.getColor(ctx, R.color.sk_widget_muted));
             rv.setTextViewText(R.id.item_time, time.isEmpty() ? (habit ? "habit" : "") : time);
             rv.setImageViewResource(R.id.item_check, done ? R.drawable.ic_check_on : R.drawable.ic_check_off);
 
