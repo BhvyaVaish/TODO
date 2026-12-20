@@ -23,7 +23,7 @@ Sign in with the **same account** on any combination of the platforms below and 
 | **PWA (Phone / Desktop)** | Install from Chrome, Edge, or Safari (*Add to Home Screen*) | Offline caching, quick-add shortcuts, and Share-to-TODO directly from supported browsers. |
 | **Android App (`TODO.apk`)** | Download [**TODO.apk** (Releases)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk) or [`releases/TODO.apk`](releases/TODO.apk) | Requires Android 6.0+. Adds an interactive home-screen widget, offline exact-alarm reminders with **Done / +5m Snooze**, built-in phone Calendar sync, native **Share-to-TODO** (links, text, posters, PDFs, `.ics`), **Fingerprint / Face unlock**, home-screen app shortcuts, dark/light system bars, and native file export. |
 
-> **Android Sign-In Note:** Sign in with the **same Email & Password** you use on the website/PWA to sync seamlessly across all three (Guest Mode keeps data on that device only). Native one-tap Google Sign-In requires bundling your Firebase `google-services.json` and registering your APK SHA-1 fingerprint in Firebase Console.
+> **Android Sign-In Note:** Email/Password and Guest Mode work out of the box and sync with the website/PWA. Native one-tap Google Sign-In (Android Credential Manager) is built into `TODO.apk` — it just needs a one-time registration of `app.todo.planner` + SHA-1 in Firebase Console (`todo-6a80f`) and your Web Client ID (or `android/app/google-services.json`).
 
 ---
 
@@ -227,7 +227,7 @@ npx cap open android
 ```
 
 - **Local Alarms & Widget:** Grant notifications and exact alarms under **You → Reminders**, and add the **TODO** widget from your Android home screen.
-- **Native Google Sign-In Note:** Email/Password and Guest Mode work directly inside the APK and sync the exact same Firebase account as Web/PWA; native one-tap Google OAuth requires adding `@capacitor-firebase/authentication`, bundling `google-services.json`, and registering your SHA-1 fingerprint in Firebase Console.
+- **Native Google Sign-In:** Built directly into `TodoNativePlugin.java` via Android **Credential Manager** (`googleSignIn` → `signInWithCredential`). To activate it for `app.todo.planner`, register the APK's SHA-1 & SHA-256 fingerprints in Firebase Console (**Project settings → Add app → Android**), and either drop `google-services.json` into `android/app/` before rebuilding or paste the **Web client ID** from **Authentication → Sign-in method → Google → Web SDK configuration** inside the app (or set `VITE_GOOGLE_WEB_CLIENT_ID`).
 
 ---
 

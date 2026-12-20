@@ -116,6 +116,11 @@ function createLazyFirebase() {
         throw err;
       }
     },
+    signInWithGoogleToken: async idToken => {
+      const { authMod } = await init();
+      const cred = authMod.GoogleAuthProvider.credential(idToken);
+      return await authMod.signInWithCredential(auth, cred);
+    },
     consumeGoogleToken: async () => {
       await init();
       const t = pendingGcalToken;

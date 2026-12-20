@@ -19,6 +19,18 @@ import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.credentials.ClearCredentialStateRequest;
+import androidx.credentials.Credential;
+import androidx.credentials.CredentialManager;
+import androidx.credentials.CredentialManagerCallback;
+import androidx.credentials.CustomCredential;
+import androidx.credentials.GetCredentialRequest;
+import androidx.credentials.GetCredentialResponse;
+import androidx.credentials.exceptions.ClearCredentialException;
+import androidx.credentials.exceptions.GetCredentialCancellationException;
+import androidx.credentials.exceptions.GetCredentialException;
+import androidx.credentials.exceptions.GetCredentialUnsupportedException;
+import androidx.credentials.exceptions.NoCredentialException;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -27,6 +39,9 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -247,6 +262,173 @@ public class TodoNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("url", url != null ? url : "");
         call.resolve(ret);
+    }
+
+    /* ---------------- Native Google Sign-In (Credential Manager) ---------------- */
+
+    private String resolveDefaultWebClientId() {
+        int id = getContext().getResources().getIdentifier(
+            "default_web_client_id",
+            "string",
+            getContext().getPackageName()
+        );
+        if (id == 0) return "";
+        try {
+            String v = getContext().getString(id);
+            return v != null ? v.trim() : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String resolveServerClientId(String overrideId) {
+        if (overrideId != null && !overrideId.trim().isEmpty()) return overrideId.trim();
+        return resolveDefaultWebClientId();
+    }
+
+    @PluginMethod
+    public void googleSignInStatus(PluginCall call) {
+        String bundled = resolveDefaultWebClientId();
+        JSObject ret = new JSObject();
+        ret.put("configured", !bundled.isEmpty());
+        ret.put("hasGoogleServices", !bundled.isEmpty());
+        ret.put("clientId", bundled);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void googleSignIn(PluginCall call) {
+        final String serverClientId = resolveServerClientId(call.getString("serverClientId", ""));
+        if (serverClientId.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("needsConfig", true);
+            ret.put("error", "Add your Firebase Web Client ID (or rebuild with google-services.json) to turn on native Google Sign-In.");
+            call.resolve(ret);
+            return;
+        }
+        if (getActivity() == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "Activity unavailable");
+            call.resolve(ret);
+            return;
+        }
+        getActivity().runOnUiThread(() -> runGoogleCredentialRequest(call, serverClientId, false));
+    }
+
+    private void runGoogleCredentialRequest(PluginCall call, String serverClientId, boolean forceButtonFlow) {
+        try {
+            CredentialManager cm = CredentialManager.create(getActivity());
+            GetCredentialRequest.Builder reqBuilder = new GetCredentialRequest.Builder();
+            if (forceButtonFlow) {
+                GetSignInWithGoogleOption signInOpt = new GetSignInWithGoogleOption.Builder(serverClientId).build();
+                reqBuilder.addCredentialOption(signInOpt);
+            } else {
+                GetGoogleIdOption googleOpt = new GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(serverClientId)
+                    .setAutoSelectEnabled(false)
+                    .build();
+                reqBuilder.addCredentialOption(googleOpt);
+            }
+
+            cm.getCredentialAsync(
+                getActivity(),
+                reqBuilder.build(),
+                null,
+                ContextCompat.getMainExecutor(getContext()),
+                new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                    @Override
+                    public void onResult(GetCredentialResponse response) {
+                        handleGoogleCredentialResponse(call, response.getCredential());
+                    }
+
+                    @Override
+                    public void onError(@NonNull GetCredentialException e) {
+                        if (e instanceof GetCredentialCancellationException) {
+                            JSObject ret = new JSObject();
+                            ret.put("ok", false);
+                            ret.put("canceled", true);
+                            call.resolve(ret);
+                            return;
+                        }
+                        if (!forceButtonFlow && (e instanceof NoCredentialException || e instanceof GetCredentialUnsupportedException)) {
+                            runGoogleCredentialRequest(call, serverClientId, true);
+                            return;
+                        }
+                        String msg = e.getMessage() != null ? e.getMessage() : "Google Sign-In failed.";
+                        JSObject ret = new JSObject();
+                        ret.put("ok", false);
+                        ret.put("error", msg);
+                        ret.put("code", e.getType());
+                        call.resolve(ret);
+                    }
+                }
+            );
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", e.getMessage() != null ? e.getMessage() : "Google Sign-In unavailable on this device.");
+            call.resolve(ret);
+        }
+    }
+
+    private void handleGoogleCredentialResponse(PluginCall call, Credential credential) {
+        if (!(credential instanceof CustomCredential)) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "Unexpected credential type returned by Android.");
+            call.resolve(ret);
+            return;
+        }
+        CustomCredential custom = (CustomCredential) credential;
+        if (!GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(custom.getType())) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "Unsupported sign-in credential type.");
+            call.resolve(ret);
+            return;
+        }
+        try {
+            GoogleIdTokenCredential tokenCred = GoogleIdTokenCredential.createFrom(custom.getData());
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("idToken", tokenCred.getIdToken());
+            ret.put("email", tokenCred.getId());
+            ret.put("displayName", tokenCred.getDisplayName() != null ? tokenCred.getDisplayName() : "");
+            call.resolve(ret);
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "Could not read Google sign-in token.");
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void googleSignOut(PluginCall call) {
+        try {
+            CredentialManager cm = CredentialManager.create(getContext());
+            cm.clearCredentialStateAsync(
+                new ClearCredentialStateRequest(),
+                null,
+                ContextCompat.getMainExecutor(getContext()),
+                new CredentialManagerCallback<Void, ClearCredentialException>() {
+                    @Override
+                    public void onResult(Void result) {
+                        call.resolve();
+                    }
+
+                    @Override
+                    public void onError(@NonNull ClearCredentialException e) {
+                        call.resolve();
+                    }
+                }
+            );
+        } catch (Exception e) {
+            call.resolve();
+        }
     }
 
     /* ---------------- Biometric Unlock ---------------- */

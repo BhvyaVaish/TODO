@@ -7,7 +7,24 @@ import { syncGoogleCalendar, formatGcalError } from "./gcal.js";
 import * as nat from "./native.js";
 
 const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => new Promise(r => setTimeout(r, ms));
-let user = null, sync = null, syncState = "off", syncErr = "", pendingN = 0, mode = localStorage.getItem("sk_mode") || "", auMode = "login", auErr = "", auInfo = "", auReset = false, auResetCode = "", authReady = false, busy = false;
+let user = null, sync = null, syncState = "off", syncErr = "", pendingN = 0, mode = localStorage.getItem("sk_mode") || "", auMode = "login", auErr = "", auInfo = "", auReset = false, auResetCode = "", auGoogleSetup = false, authReady = false, busy = false;
+const GOOGLE_WEB_CID_KEY = "sk_google_web_cid";
+const envGoogleWebCid = (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID) || "";
+function getGoogleWebClientId() {
+  try {
+    const saved = (localStorage.getItem(GOOGLE_WEB_CID_KEY) || "").trim();
+    if (saved) return saved;
+  } catch {}
+  if (nat.gauth && nat.gauth.clientId) return nat.gauth.clientId;
+  return String(envGoogleWebCid || "").trim();
+}
+function formatNativeGoogleError(rawErr) {
+  const s = String(rawErr || "");
+  if (/developer|28444|\[10\]|\b10\b|reauth|invalid.*client|mismatch|sha-?1/i.test(s)) {
+    return "Google Sign-In isn’t authorized for this APK yet. In Firebase Console (project todo-6a80f), add Android app app.todo.planner with SHA-1 2D:35:6C:69:F3:D7:A8:D0:09:9B:1D:4D:88:A0:67:93:B4:CD:4C:69 and SHA-256 67:FA:91:AD:73:C8:F7:5D:7A:14:DD:20:C0:0D:E5:9A:90:33:84:6A:A6:5C:21:48:E4:AA:9A:2E:B0:2F:E2:D4, then retry.";
+  }
+  return s || "Google Sign-In failed. Check your connection and try again.";
+}
 let beginSeq = 0, activeUid = "", startingUid = "";
 let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, shareBusy = {}, pendingInvites = [], pendingInviteCode = "", pendingSharePayload = null, pendingShortcutAction = "", shareReviewState = null, selTeammate = "";
 const delSharedKey = () => "sk_deleted_shared:" + ((user && user.uid) || "");
@@ -473,6 +490,13 @@ function gateHtml(keepE, keepP) {
     (pendingInviteCode ? '<div class="sg" style="background:color-mix(in srgb,var(--sg) 22%,transparent);border-left-color:var(--sg)">Sign in to join team competition <b>' + W.esc(pendingInviteCode) + '</b>.</div>' : "") +
     (pendingSharePayload ? '<div class="sg" style="background:color-mix(in srgb,var(--sg) 22%,transparent);border-left-color:var(--sg)">Sign in (or continue as guest) to save your shared item.</div>' : "") +
     '<button class="gbtn" data-a="augoogle">' + GOOGLE_SVG + '<span>Continue with Google</span></button>' +
+    (auGoogleSetup && nat.isNative
+      ? '<div class="gn2" style="margin-top:10px;border:1.5px solid var(--ln);border-radius:12px;padding:10px 12px">' +
+          '<div class="mu" style="margin-bottom:6px"><b>One-time Google Sign-In setup:</b> Add Android app <code>app.todo.planner</code> with SHA-1 in Firebase Console (<code>todo-6a80f</code>), then paste your <b>Web client ID</b> (from Authentication → Sign-in method → Google → Web SDK configuration).</div>' +
+          '<input id="au_gcid" value="' + W.esc(getGoogleWebClientId()) + '" placeholder="123456-abc.apps.googleusercontent.com" style="margin-bottom:8px;font-size:13px">' +
+          '<div class="row" style="gap:6px"><button type="button" class="btn f1" data-a="augcidsave">Save &amp; continue</button><button type="button" class="btn s" data-a="augcidhide">Close</button></div>' +
+        '</div>'
+      : "") +
     '<div class="auor">or use email</div>' +
     '<div class="seg"><button class="' + (auMode == "login" ? "on" : "") + '" data-a="aumode" data-i="login">Sign in</button><button class="' + (auMode == "signup" ? "on" : "") + '" data-a="aumode" data-i="signup">Create account</button></div>' +
     '<div class="fld"><label>Email</label><input id="au_e" type="email" autocomplete="email" inputmode="email" value="' + W.esc(keepE || "") + '"></div>' +
@@ -482,16 +506,57 @@ function gateHtml(keepE, keepP) {
     '<div class="row" style="justify-content:center;margin-top:14px;flex-wrap:wrap"><button class="chip" data-a="aureset">forgot password</button><button class="chip" data-a="auguest">continue without account</button></div></div>';
 }
 function drawGate() { const e = $("au_e"), p = $("au_p"); $("au").innerHTML = gateHtml(e && e.value, p && p.value); $("au").className = "o"; }
-function showGate() { if (!fb.configured) return; auErr = ""; auInfo = ""; auReset = false; drawGate(); }
-function hideGate() { $("au").className = ""; $("au").innerHTML = ""; auReset = false; auInfo = ""; }
+function showGate() { if (!fb.configured) return; auErr = ""; auInfo = ""; auReset = false; auGoogleSetup = false; drawGate(); }
+function hideGate() { $("au").className = ""; $("au").innerHTML = ""; auReset = false; auInfo = ""; auGoogleSetup = false; }
 A.aumode = i => { auMode = i; auErr = ""; drawGate(); };
 A.aushow = () => { showGate(); };
 A.auguest = () => { mode = "guest"; localStorage.setItem("sk_mode", "guest"); hideGate(); W.render(); drainPendingShare(); if (pendingShortcutAction) runShortcutAction(pendingShortcutAction); };
+A.augcidhide = () => { auGoogleSetup = false; auErr = ""; drawGate(); };
+A.augcidsave = async () => {
+  const v = ($("au_gcid") && $("au_gcid").value.trim()) || "";
+  if (!v || !v.includes(".apps.googleusercontent.com")) {
+    auErr = "Paste a valid Google Web client ID ending in .apps.googleusercontent.com.";
+    drawGate();
+    return;
+  }
+  try { localStorage.setItem(GOOGLE_WEB_CID_KEY, v); } catch {}
+  auGoogleSetup = false;
+  auErr = "";
+  await A.augoogle();
+};
 A.augoogle = async () => {
   if (busy) return;
   if (nat.isNative) {
-    auErr = "Use Email & Password (or Guest mode) in the Android app — it syncs the exact same Firebase account with the website and PWA. Native one-tap Google Sign-In can be added later by registering your APK SHA-1 and google-services.json in Firebase Console.";
-    drawGate();
+    if (!fb.signInWithGoogleToken) {
+      auErr = "Native Google Sign-In requires Firebase Auth to be configured.";
+      drawGate();
+      return;
+    }
+    await nat.refreshGoogleAuth();
+    const cid = getGoogleWebClientId();
+    if (!cid) {
+      auGoogleSetup = true;
+      auErr = "Finish one-time Google Sign-In setup below (or sign in with Email & Password).";
+      drawGate();
+      return;
+    }
+    busy = true; auErr = ""; auGoogleSetup = false; drawGate();
+    try {
+      const r = await nat.googleSignIn(cid);
+      if (r && r.ok && r.idToken) {
+        await fb.signInWithGoogleToken(r.idToken);
+      } else if (r && r.canceled) {
+        auErr = "";
+      } else if (r && r.needsConfig) {
+        auGoogleSetup = true;
+        auErr = r.error || "Enter your Firebase Web Client ID below.";
+      } else {
+        auErr = formatNativeGoogleError(r && r.error);
+      }
+    } catch (err) {
+      auErr = authMessage(err);
+    }
+    busy = false; if (!user) drawGate();
     return;
   }
   if (!fb.signInWithGoogle) {
@@ -548,6 +613,7 @@ A.signoutok = async () => {
   try { await Promise.race([fb.settle(), sleep(6000)]); } catch (e) {}
   if (sync) { sync.forget(); sync.stop(); sync = null; W.SKH.sync = null; }
   localStorage.removeItem("sk_uid"); wipeLocal();
+  if (nat.isNative) await nat.googleSignOut();
   try { await fb.signOut(); } catch (e) {}
 };
 A.syncnow = () => {

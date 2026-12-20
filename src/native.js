@@ -10,6 +10,7 @@ const CH = "todo";
 const REM_ACTION_TYPE = "sk_rem";
 export const rem = { perm: "unknown", exact: "unknown", count: 0, cal: false, calGranted: false };
 export const bio = { available: false, enrolled: false, biometric: false, label: "" };
+export const gauth = { configured: false, hasGoogleServices: false, clientId: "" };
 let timer = null;
 let reschedRunning = false;
 let reschedQueued = false;
@@ -44,6 +45,31 @@ export function idFor(key, used) {
   while (used.has(id)) id++;
   used.add(id);
   return id;
+}
+
+export async function refreshGoogleAuth() {
+  if (!isNative) return gauth;
+  try {
+    const r = await TodoNative.googleSignInStatus();
+    gauth.configured = !!r.configured;
+    gauth.hasGoogleServices = !!r.hasGoogleServices;
+    gauth.clientId = r.clientId || "";
+  } catch {}
+  return gauth;
+}
+
+export async function googleSignIn(serverClientId) {
+  if (!isNative) return { ok: false, error: "Native Google Sign-In is only available in the Android app." };
+  try {
+    return await TodoNative.googleSignIn({ serverClientId: String(serverClientId || "").trim() });
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || "Google Sign-In failed." };
+  }
+}
+
+export async function googleSignOut() {
+  if (!isNative) return;
+  try { await TodoNative.googleSignOut(); } catch {}
 }
 
 export async function refreshBio() {
@@ -296,7 +322,7 @@ export async function initNative(hooks = {}) {
     });
   } catch {}
 
-  await Promise.all([takeWidgetPending(), refreshRem(), refreshBio()]);
+  await Promise.all([takeWidgetPending(), refreshRem(), refreshBio(), refreshGoogleAuth()]);
   await reschedule();
 
   // Pull any cold-start Share-to-TODO payload, shortcut action, or invite deep link
