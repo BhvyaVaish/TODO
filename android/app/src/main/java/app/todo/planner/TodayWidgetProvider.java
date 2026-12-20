@@ -8,6 +8,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -19,6 +21,17 @@ public class TodayWidgetProvider extends AppWidgetProvider {
     public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
         for (int id : ids) update(context, manager, id);
         manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list);
+    }
+
+    @Override
+    public void onAppWidgetOptionsChanged(Context context, AppWidgetManager manager, int widgetId, Bundle newOptions) {
+        super.onAppWidgetOptionsChanged(context, manager, widgetId, newOptions);
+        update(context, manager, widgetId);
+        manager.notifyAppWidgetViewDataChanged(new int[] { widgetId }, R.id.widget_list);
+    }
+
+    private static int dp(Context context, float value) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.getResources().getDisplayMetrics()));
     }
 
     @Override
@@ -88,11 +101,23 @@ public class TodayWidgetProvider extends AppWidgetProvider {
         );
         rv.setOnClickPendingIntent(R.id.widget_refresh, refPi);
 
+        Bundle opts = manager.getAppWidgetOptions(widgetId);
+        int minH = opts != null ? opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 100) : 100;
+        int minW = opts != null ? opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 220) : 220;
+        boolean compactH = minH > 0 && minH < 95;
+        boolean narrowW = minW > 0 && minW < 170;
+
+        int padX = dp(context, narrowW ? 8 : 10);
+        int padY = dp(context, compactH ? 5 : 8);
+        rv.setViewPadding(R.id.widget_root, padX, padY, padX, padY);
+        rv.setViewPadding(R.id.widget_header, 0, 0, 0, dp(context, compactH ? 1 : 3));
+        rv.setViewVisibility(R.id.widget_refresh, narrowW ? View.GONE : View.VISIBLE);
+
         int[] c = WidgetStore.counts(context);
         rv.setTextViewText(R.id.widget_count, c[1] == 0 ? "" : c[0] + "/" + c[1]);
 
         String next = WidgetStore.nextDeadlineLabel(context);
-        if (next != null && !next.isEmpty()) {
+        if (!compactH && next != null && !next.isEmpty()) {
             rv.setTextViewText(R.id.widget_next, next);
             rv.setViewVisibility(R.id.widget_next, View.VISIBLE);
             Intent dates = new Intent(context, MainActivity.class);

@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:paddingStart="10dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="10dp"
+    android:paddingBottom="8dp">
 
     <LinearLayout
         android:id="@+id/widget_header"
@@ -12,17 +16,19 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingBottom="4dp">
+        android:paddingBottom="3dp">
 
         <TextView
             android:id="@+id/widget_title"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:ellipsize="end"
             android:fontFamily="serif"
+            android:maxLines="1"
             android:text="Today"
             android:textColor="@color/sk_widget_ink"
-            android:textSize="20sp"
+            android:textSize="16sp"
             android:textStyle="italic" />
 
         <TextView
@@ -32,26 +38,26 @@
             android:layout_marginEnd="6dp"
             android:fontFamily="monospace"
             android:textColor="@color/sk_widget_muted"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <ImageButton
             android:id="@+id/widget_refresh"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginEnd="2dp"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_marginEnd="3dp"
             android:background="@android:color/transparent"
             android:contentDescription="Refresh widget"
-            android:padding="4dp"
+            android:padding="3dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_widget_refresh" />
 
         <ImageButton
             android:id="@+id/widget_add"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
             android:background="@drawable/widget_chip_bg"
             android:contentDescription="Add new task"
-            android:padding="4dp"
+            android:padding="3dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_widget_add" />
     </LinearLayout>
@@ -60,17 +66,17 @@
         android:id="@+id/widget_next"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="4dp"
+        android:layout_marginBottom="3dp"
         android:background="@drawable/widget_chip_bg"
         android:ellipsize="end"
         android:fontFamily="monospace"
         android:maxLines="1"
-        android:paddingStart="8dp"
-        android:paddingTop="4dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="4dp"
+        android:paddingStart="6dp"
+        android:paddingTop="2dp"
+        android:paddingEnd="6dp"
+        android:paddingBottom="2dp"
         android:textColor="@color/sk_widget_ink"
-        android:textSize="11sp"
+        android:textSize="10sp"
         android:visibility="gone" />
 
     <ListView
@@ -86,8 +92,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
+        android:ellipsize="end"
         android:gravity="center"
-        android:text="Nothing planned today.\nTap to open TODO."
+        android:maxLines="2"
+        android:text="Nothing planned · Tap to open"
         android:textColor="@color/sk_widget_muted"
-        android:textSize="14sp" />
+        android:textSize="12sp" />
 </LinearLayout>
