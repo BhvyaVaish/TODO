@@ -7,6 +7,8 @@ dist/
 .env
 .env.*
 !.env.example
+google-services.json
+android/app/google-services.json
 
 # Self-hosted SQLite database
 server/data/
