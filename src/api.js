@@ -250,6 +250,9 @@ export function createApiBackend() {
     async aiExtractFile(payload) {
       return await req("/api/ai/extract-file", { method: "POST", body: JSON.stringify(payload) });
     },
+    async aiExtractSchedule(payload) {
+      return await req("/api/ai/extract-schedule", { method: "POST", body: JSON.stringify(payload) });
+    },
     async aiTest(model) {
       return await req("/api/ai/test", { method: "POST", body: JSON.stringify({ model }) });
     },

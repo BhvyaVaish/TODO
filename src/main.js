@@ -1,8 +1,8 @@
 import { createSync, hash } from "./sync.js";
 import { fb, authMessage, getPublicWebUrl } from "./firebase.js";
 import { getServerUrl, setServerUrl } from "./api.js";
-import { askGemini, extractFromUrl, extractFromFile, testKey, DEFAULT_MODEL } from "./ai.js";
-import { bytesToBase64, decodeUtf8, detectQrUrlFromImage, extractPdfFallbackText, isIcsFile, isTextLikeFile, normalizeAiMeta, parseIcsEvents, prepareImageForUpload, readPendingShare } from "./share.js";
+import { askGemini, extractFromUrl, extractFromFile, extractScheduleFromFile, testKey, DEFAULT_MODEL } from "./ai.js";
+import { bytesToBase64, decodeUtf8, detectQrUrlFromImage, extractPdfFallbackText, isIcsFile, isSpreadsheetFile, isTextLikeFile, isXlsxFile, normalizeAiMeta, normalizeScheduleResult, parseDelimitedRows, parseIcsEvents, parseScheduleRows, parseXlsxRows, prepareImageForUpload, readPendingShare } from "./share.js";
 import { syncGoogleCalendar, formatGcalError } from "./gcal.js";
 import * as nat from "./native.js";
 
@@ -26,7 +26,7 @@ function formatNativeGoogleError(rawErr) {
   return s || "Google Sign-In failed. Check your connection and try again.";
 }
 let beginSeq = 0, activeUid = "", startingUid = "";
-let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, shareBusy = {}, pendingInvites = [], pendingInviteCode = "", pendingSharePayload = null, pendingShortcutAction = "", shareReviewState = null, selTeammate = "";
+let sharedUnsub = null, sharedKnown = {}, sharedTimer = null, sharedPushing = false, sharedQueued = false, shareBusy = {}, pendingInvites = [], pendingInviteCode = "", pendingSharePayload = null, pendingShortcutAction = "", shareReviewState = null, scheduleReviewState = null, selTeammate = "";
 const delSharedKey = () => "sk_deleted_shared:" + ((user && user.uid) || "");
 let deletedShared = {}, pendingSharedDelTimers = {};
 function loadDeletedShared() {
@@ -1052,6 +1052,390 @@ A.shsave = () => {
   shareReviewState = null;
 };
 
+/* ---------------- Schedule photo & Excel import ---------------- */
+async function runAiScheduleExtract({ name, mimeType, base64, extraText }) {
+  const cfg = aiCfg();
+  const today = W.td();
+  if (cfg.key) {
+    const raw = await extractScheduleFromFile({ key: cfg.key, model: cfg.model, name, mimeType, base64, today, extraText });
+    return normalizeScheduleResult(raw, today);
+  }
+  if (serverAiReady() && fb.aiExtractSchedule) {
+    const raw = await fb.aiExtractSchedule({ model: cfg.model, name, mimeType, base64, today, extraText });
+    return normalizeScheduleResult(raw, today);
+  }
+  return null;
+}
+
+function isExistingDuplicateTask(item) {
+  if (!W.S || !Array.isArray(W.S.tasks) || !item) return false;
+  const wantTitle = String(item.title || "").trim().toLowerCase();
+  if (!wantTitle) return false;
+  return W.S.tasks.some(t => !t.rep && !t.done && t.date === item.date && String(t.t || "").trim().toLowerCase() === wantTitle);
+}
+
+function remAtForScheduleItem(item, defTime, leadMin) {
+  const tm = item.time || defTime || "09:00";
+  const parts = String(tm).split(":");
+  const dObj = W.dt(item.date || W.td());
+  dObj.setHours(Math.max(0, Math.min(23, +parts[0] || 0)), Math.max(0, Math.min(59, +parts[1] || 0)), 0, 0);
+  const subMs = item.time ? Math.max(0, Number(leadMin) || 0) * 60000 : 0;
+  return dObj.getTime() - subMs;
+}
+
+function parseFreeformScheduleLines(text, today) {
+  const lines = String(text || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const out = [];
+  let lastDate = today || W.td();
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/^[-•*▪▫]\s*/, "").replace(/^\d+[.)]\s+/, "").trim();
+    if (!line) continue;
+    const fds = W.findDates ? W.findDates(line) : [];
+    const strippedDate = fds.length ? line.replace(fds[0].x, "").replace(/[:–—-]+$/, "").trim() : "";
+    if (fds.length && !strippedDate) { lastDate = fds[0].s; continue; }
+    const p = W.nlParse ? W.nlParse(line) : { t: line, date: lastDate, time: "", dur: 0, prio: 0 };
+    const hasExplicitDate = fds.length > 0 || /\b(today|tonight|tomorrow|tmrw|tmr|in\s+\d+\s+days?|next\s+week|sun|mon|tue|wed|thu|fri|sat)\b/i.test(line);
+    const d = hasExplicitDate ? p.date : lastDate;
+    if (hasExplicitDate) lastDate = d;
+    if (!p.t) continue;
+    out.push({ title: p.t.slice(0, 140), date: d, time: p.time || "", dur: p.dur || 0, prio: p.prio || 0, notes: "", done: false });
+  }
+  return { title: "", tasks: out };
+}
+
+async function parseScheduleFileObj(fileObj, extraText) {
+  const name = fileObj.name || "schedule";
+  const baseTitle = name.replace(/\.[a-z0-9]{1,6}$/i, "").replace(/[-_]+/g, " ").trim();
+  const mime = String(fileObj.type || "").toLowerCase();
+  const buf = fileObj.buffer || (typeof fileObj.arrayBuffer === "function" ? await fileObj.arrayBuffer() : null);
+  if (!buf) return { title: baseTitle, tasks: [], previewUrl: "" };
+  const today = W.td();
+
+  if (isXlsxFile(name, mime)) {
+    const rows = await parseXlsxRows(buf);
+    const parsed = parseScheduleRows(rows, { today, title: baseTitle });
+    return { title: parsed.title || baseTitle, tasks: parsed.tasks, previewUrl: "" };
+  }
+
+  if (isSpreadsheetFile(name, mime)) {
+    const rows = parseDelimitedRows(decodeUtf8(buf));
+    const parsed = parseScheduleRows(rows, { today, title: baseTitle });
+    return { title: parsed.title || baseTitle, tasks: parsed.tasks, previewUrl: "" };
+  }
+
+  const isImg = mime.startsWith("image/") || /\.(png|jpe?g|webp|gif|heic)$/i.test(name);
+  if (isImg) {
+    const prep = await prepareImageForUpload(buf, mime || "image/png", 2048);
+    if (!aiReady()) return { title: baseTitle, tasks: [], previewUrl: prep.previewUrl, needAi: true };
+    const parsed = await runAiScheduleExtract({ name, mimeType: prep.mimeType, base64: prep.base64, extraText });
+    return { title: (parsed && parsed.title) || baseTitle, tasks: (parsed && parsed.tasks) || [], previewUrl: prep.previewUrl };
+  }
+
+  const isPdf = mime === "application/pdf" || /\.pdf$/i.test(name);
+  if (isPdf) {
+    if (aiReady()) {
+      const parsed = await runAiScheduleExtract({ name, mimeType: "application/pdf", base64: bytesToBase64(buf), extraText });
+      if (parsed && parsed.tasks.length) return { title: parsed.title || baseTitle, tasks: parsed.tasks, previewUrl: "" };
+    }
+    const fbPdf = extractPdfFallbackText(buf);
+    if (fbPdf.text.trim()) {
+      const parsed = parseFreeformScheduleLines(fbPdf.text, today);
+      if (parsed.tasks.length) return { title: baseTitle, tasks: parsed.tasks, previewUrl: "" };
+    }
+    return { title: baseTitle, tasks: [], previewUrl: "", needAi: !aiReady() };
+  }
+
+  if (isTextLikeFile(name, mime)) {
+    const txt = decodeUtf8(buf);
+    const parsed = await parsePastedScheduleText(txt);
+    return { title: parsed.title || baseTitle, tasks: parsed.tasks, previewUrl: "" };
+  }
+
+  return { title: baseTitle, tasks: [], previewUrl: "" };
+}
+
+async function parsePastedScheduleText(rawText) {
+  const txt = String(rawText || "").trim();
+  const today = W.td();
+  if (!txt) return { title: "", tasks: [] };
+  const hasTable = /[\t;]|,.*,/.test(txt);
+  if (hasTable) {
+    const rows = parseDelimitedRows(txt);
+    const r = parseScheduleRows(rows, { today });
+    if (r.tasks.length) return r;
+  }
+  const ff = parseFreeformScheduleLines(txt, today);
+  if (ff.tasks.length) return ff;
+  if (aiReady()) {
+    const r = await runAiScheduleExtract({ name: "pasted-schedule.txt", mimeType: "", base64: "", extraText: txt });
+    if (r && r.tasks.length) return r;
+  }
+  return { title: "", tasks: [] };
+}
+
+function scheduleKeyBlockHtml() {
+  if (aiReady()) {
+    return '<div class="chip g" style="margin-bottom:8px">AI vision ready for handwritten &amp; screenshot photos</div>';
+  }
+  return '<div class="sg" style="margin-bottom:10px">' +
+    '<b>Excel (.xlsx), CSV, TSV &amp; pasted tables work instantly with no key.</b><br>' +
+    'To scan handwritten notes or Excel screenshots, add a free Gemini API key once (stored on this device only):' +
+    '<div class="row" style="margin-top:8px"><input id="sch_key" type="password" placeholder="AIza…" autocomplete="off"><button type="button" class="btn s" data-a="schkeysave">Save</button></div>' +
+  '</div>';
+}
+
+A.schimp = () => {
+  W.sheet(
+    '<h2>Scan schedule</h2>' +
+    '<div class="mu" style="margin-bottom:8px">Upload handwritten diary/whiteboard photos, Excel/Sheets screenshots, or <code>.xlsx</code> / <code>.csv</code> / <code>.tsv</code> files. I’ll extract every task and date for you to review and schedule with reminders.</div>' +
+    '<div id="sch_kbox">' + scheduleKeyBlockHtml() + '</div>' +
+    '<div class="fld"><label for="sch_f">Schedule photo(s), Excel (.xlsx), CSV, or PDF</label><input id="sch_f" type="file" multiple accept="image/*,.xlsx,.csv,.tsv,.pdf,.txt,.md,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/pdf,text/*"></div>' +
+    '<div class="fld"><label for="sch_tx">Or paste Excel rows / schedule notes (optional context)</label><textarea id="sch_tx" rows="4" placeholder="Date&#9;Time&#9;Task&#9;Priority\n25 Dec&#9;10:00&#9;Submit lab report&#9;High\n26 Dec&#9;14:00-15:30&#9;Study DBMS&#9;Med"></textarea></div>' +
+    '<div class="row" style="margin-top:12px"><button type="button" class="btn s" data-a="close">Cancel</button><button type="button" class="btn f1" data-a="schgo">Scan &amp; preview</button></div>'
+  );
+};
+
+A.schkeysave = () => {
+  const inp = $("sch_key");
+  const key = inp ? inp.value.trim() : "";
+  if (!key) { W.toast("Paste your Gemini API key first"); return; }
+  const c = aiCfg();
+  c.key = key;
+  aiSave(c);
+  if ($("sch_kbox")) $("sch_kbox").innerHTML = scheduleKeyBlockHtml();
+  W.toast("Gemini key saved — tap Scan & preview");
+};
+
+A.schgo = async () => {
+  const fEl = $("sch_f");
+  const txEl = $("sch_tx");
+  const files = fEl && fEl.files ? Array.from(fEl.files) : [];
+  const extraText = txEl ? txEl.value.trim() : "";
+  if (!files.length && !extraText) {
+    W.toast("Choose a photo/file or paste your schedule first");
+    return;
+  }
+  const hasVisual = files.some(f => !isSpreadsheetFile(f.name || "", f.type || "") && !isTextLikeFile(f.name || "", f.type || ""));
+  if (hasVisual && !aiReady()) {
+    W.toast("Add a free Gemini API key above to read schedule photos");
+    if ($("sch_key")) $("sch_key").focus();
+    return;
+  }
+  const btn = document.querySelector('#sh [data-a="schgo"]');
+  if (btn) { btn.disabled = true; btn.textContent = "Reading…"; }
+  try {
+    const tasks = [];
+    const previews = [];
+    let title = "";
+    let sawVisual = false;
+    for (const f of files.slice(0, 6)) {
+      const isSp = isSpreadsheetFile(f.name || "", f.type || "");
+      const isTx = isTextLikeFile(f.name || "", f.type || "");
+      if (!isSp && !isTx) sawVisual = true;
+      const r = await parseScheduleFileObj(f, sawVisual ? extraText : "");
+      if (r.needAi) {
+        W.toast("Add a free Gemini API key in You → AI to read photos/PDFs");
+        return;
+      }
+      if (!title && r.title) title = r.title;
+      if (r.previewUrl) previews.push(r.previewUrl);
+      if (Array.isArray(r.tasks)) tasks.push(...r.tasks);
+    }
+    if (!files.length || (!sawVisual && extraText)) {
+      const r2 = await parsePastedScheduleText(extraText);
+      if (!title && r2.title) title = r2.title;
+      if (Array.isArray(r2.tasks)) tasks.push(...r2.tasks);
+    }
+    if (!tasks.length) {
+      W.toast("No dated tasks found. Try a clearer photo or include dates.");
+      return;
+    }
+    openScheduleReviewSheet({ title, tasks, previews });
+  } catch (e) {
+    W.toast((e && e.message) || "Couldn’t read that schedule.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Scan & preview"; }
+  }
+};
+
+function scheduleReviewSummary() {
+  if (!scheduleReviewState) return { selCount: 0, dayCount: 0 };
+  const picked = scheduleReviewState.tasks.filter(t => t.sel && String(t.title || "").trim());
+  const daysSet = new Set(picked.map(t => t.date).filter(Boolean));
+  return { selCount: picked.length, dayCount: daysSet.size };
+}
+
+function updateScheduleReviewHeader() {
+  const { selCount, dayCount } = scheduleReviewSummary();
+  const sumEl = $("sch_sum");
+  if (sumEl) sumEl.textContent = selCount + " selected of " + (scheduleReviewState ? scheduleReviewState.tasks.length : 0) + (dayCount ? " across " + dayCount + " day" + (dayCount === 1 ? "" : "s") : "");
+  const btn = $("sch_save_btn");
+  if (btn) {
+    btn.disabled = selCount === 0;
+    btn.textContent = selCount ? "Add " + selCount + " task" + (selCount === 1 ? "" : "s") + (scheduleReviewState && scheduleReviewState.notif ? " & notify" : "") : "Select tasks to add";
+  }
+}
+
+function openScheduleReviewSheet(opts) {
+  const defTime = (W.S && W.S.set && W.S.set.rem) || "09:00";
+  const incoming = Array.isArray(opts.tasks) ? opts.tasks : [];
+  const tasks = incoming.map(it => {
+    const clean = {
+      title: String(it.title || "").trim(),
+      date: it.date || W.td(),
+      time: it.time || "",
+      dur: Math.max(0, parseInt(it.dur, 10) || 0),
+      prio: Math.max(0, Math.min(2, parseInt(it.prio, 10) || 0)),
+      notes: String(it.notes || "").trim(),
+      done: !!it.done
+    };
+    const dup = isExistingDuplicateTask(clean);
+    return Object.assign(clean, { dup, sel: !clean.done && !dup });
+  }).sort((a, b) => (a.date > b.date ? 1 : a.date < b.date ? -1 : ((b.prio - a.prio) || (a.time || "99").localeCompare(b.time || "99"))));
+  scheduleReviewState = {
+    title: String(opts.title || "").trim(),
+    tasks,
+    previews: Array.isArray(opts.previews) ? opts.previews : [],
+    notif: true,
+    defTime,
+    lead: 10
+  };
+  renderScheduleReviewSheet(true);
+}
+
+function renderScheduleReviewSheet(initial) {
+  const st = scheduleReviewState;
+  if (!st) return;
+  const shBody = document.querySelector("#sh > div");
+  const prevScroll = (!initial && shBody) ? shBody.scrollTop : 0;
+  const { selCount, dayCount } = scheduleReviewSummary();
+  const prevHtml = st.previews.length
+    ? '<div class="sch-prev">' + st.previews.map((u, i) => '<img src="' + W.esc(u) + '" alt="Schedule page ' + (i + 1) + '">').join("") + '</div>'
+    : "";
+  const notifHint = (!nat.isNative && typeof Notification !== "undefined" && Notification.permission === "default")
+    ? '<div style="margin:6px 0"><button type="button" class="chip g" data-a="gnotif">Allow browser popup alerts</button></div>'
+    : "";
+  const rowsHtml = st.tasks.map((t, idx) => (
+    '<div class="sch-row' + (t.sel ? "" : " off") + '">' +
+      '<div class="row" style="gap:8px;align-items:center">' +
+        '<input type="checkbox" data-a="schtog" data-i="' + idx + '"' + (t.sel ? " checked" : "") + ' style="width:18px;height:18px;flex:none;accent-color:var(--vm)">' +
+        '<input class="f1" data-schf="title" data-schidx="' + idx + '" value="' + W.esc(t.title) + '" placeholder="Task title">' +
+        '<button type="button" class="ib" data-a="schdel" data-i="' + idx + '" aria-label="Remove row">✕</button>' +
+      '</div>' +
+      (t.dup || t.done ? '<div style="margin:4px 0 0 26px">' + (t.dup ? '<span class="chip w">already scheduled</span> ' : "") + (t.done ? '<span class="chip">marked done</span>' : "") + '</div>' : "") +
+      '<div class="sch-meta">' +
+        '<input type="date" data-schf="date" data-schidx="' + idx + '" value="' + W.esc(t.date) + '">' +
+        '<input type="time" data-schf="time" data-schidx="' + idx + '" value="' + W.esc(t.time) + '">' +
+        '<input class="sch-dur" type="number" min="0" step="5" data-schf="dur" data-schidx="' + idx + '" value="' + (t.dur || "") + '" placeholder="min">' +
+      '</div>' +
+      '<div class="row sp" style="margin-top:7px;flex-wrap:wrap;gap:6px">' +
+        '<div class="sch-pr">' +
+          [[0, "Normal"], [1, "Med"], [2, "★ High"]].map(p => '<button type="button" class="' + (t.prio === p[0] ? "on " : "") + 'v' + p[0] + '" data-a="schpri" data-i="' + idx + '|' + p[0] + '">' + p[1] + '</button>').join("") +
+        '</div>' +
+        (t.notes ? '<span class="mu" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px" title="' + W.esc(t.notes) + '">' + W.esc(t.notes) + '</span>' : "") +
+      '</div>' +
+    '</div>'
+  )).join("");
+
+  const html =
+    '<h2>Review schedule' + (st.title ? ' · <em>' + W.esc(st.title.slice(0, 26)) + '</em>' : "") + '</h2>' +
+    '<div id="sch_sum" class="mu" style="margin-bottom:6px">' + selCount + ' selected of ' + st.tasks.length + (dayCount ? ' across ' + dayCount + ' day' + (dayCount === 1 ? "" : "s") : "") + '</div>' +
+    prevHtml +
+    '<div class="gn2" style="margin:6px 0 8px;padding:10px 12px">' +
+      '<label class="sw" style="margin:0"><input id="sch_notif" type="checkbox"' + (st.notif ? " checked" : "") + '> Notify me for scheduled tasks</label>' +
+      notifHint +
+      '<div class="grid2" style="margin-top:8px">' +
+        '<div class="fld" style="margin:0"><label for="sch_def_tm">Untimed alert at</label><input id="sch_def_tm" type="time" value="' + W.esc(st.defTime) + '"></div>' +
+        '<div class="fld" style="margin:0"><label for="sch_lead">Timed task alert</label><select id="sch_lead">' +
+          [[0, "At start time"], [10, "10 min before"], [15, "15 min before"], [30, "30 min before"]].map(o => '<option value="' + o[0] + '"' + (st.lead === o[0] ? " selected" : "") + '>' + o[1] + '</option>').join("") +
+        '</select></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:6px">' +
+      '<button type="button" class="chip" data-a="schall" data-i="1" style="margin:0">Select all</button>' +
+      '<button type="button" class="chip" data-a="schall" data-i="0" style="margin:0">None</button>' +
+      '<button type="button" class="chip g" data-a="schadd" style="margin:0">+ Add missing task</button>' +
+    '</div>' +
+    '<div id="sch_list">' + rowsHtml + '</div>' +
+    '<div class="row" style="margin-top:12px;position:sticky;bottom:0;background:var(--pp);padding-top:8px">' +
+      '<button type="button" class="btn s" data-a="close">Cancel</button>' +
+      '<button id="sch_save_btn" type="button" class="btn f1" data-a="schsave"' + (selCount === 0 ? " disabled" : "") + '>' + (selCount ? "Add " + selCount + " task" + (selCount === 1 ? "" : "s") + (st.notif ? " & notify" : "") : "Select tasks to add") + '</button>' +
+    '</div>';
+  if (initial) W.sheet(html); else W.fill(html);
+  const bodyAfter = document.querySelector("#sh > div");
+  if (!initial && bodyAfter) bodyAfter.scrollTop = prevScroll;
+}
+
+A.schtog = (i, b) => {
+  if (!scheduleReviewState) return;
+  const idx = +i, it = scheduleReviewState.tasks[idx];
+  if (!it) return;
+  it.sel = b ? !!b.checked : !it.sel;
+  const row = b && b.closest(".sch-row");
+  if (row) row.classList.toggle("off", !it.sel);
+  updateScheduleReviewHeader();
+};
+A.schall = i => {
+  if (!scheduleReviewState) return;
+  const on = i === "1";
+  scheduleReviewState.tasks.forEach(t => { t.sel = on; });
+  renderScheduleReviewSheet(false);
+};
+A.schdel = i => {
+  if (!scheduleReviewState) return;
+  scheduleReviewState.tasks.splice(+i, 1);
+  renderScheduleReviewSheet(false);
+};
+A.schadd = () => {
+  if (!scheduleReviewState) return;
+  const last = scheduleReviewState.tasks[scheduleReviewState.tasks.length - 1];
+  scheduleReviewState.tasks.push({ title: "", date: (last && last.date) || W.td(), time: "", dur: 0, prio: 0, notes: "", done: false, dup: false, sel: true });
+  renderScheduleReviewSheet(false);
+  const inputs = document.querySelectorAll('#sch_list input[data-schf="title"]');
+  const lastIn = inputs[inputs.length - 1];
+  if (lastIn && lastIn.focus) lastIn.focus();
+};
+A.schpri = i => {
+  if (!scheduleReviewState) return;
+  const [idxS, prS] = String(i || "").split("|");
+  const idx = +idxS, it = scheduleReviewState.tasks[idx];
+  if (!it) return;
+  it.prio = Math.max(0, Math.min(2, parseInt(prS, 10) || 0));
+  renderScheduleReviewSheet(false);
+};
+A.schsave = () => {
+  const st = scheduleReviewState;
+  if (!st) return;
+  const picked = st.tasks.filter(t => t.sel && String(t.title || "").trim());
+  if (!picked.length) { W.toast("Select at least one task with a title"); return; }
+  W.snap();
+  const now = Date.now();
+  let earliest = "";
+  picked.forEach(it => {
+    const d = it.date || W.td();
+    if (!earliest || d < earliest) earliest = d;
+    const remAt = st.notif ? remAtForScheduleItem(it, st.defTime, st.lead) : 0;
+    W.newTask({
+      t: String(it.title).trim(),
+      date: d,
+      time: it.time || "",
+      dur: Math.max(0, parseInt(it.dur, 10) || 0),
+      prio: Math.max(0, Math.min(2, parseInt(it.prio, 10) || 0)),
+      notes: String(it.notes || "").trim(),
+      rem: st.notif ? 1 : 0,
+      remAt,
+      nf: st.notif && remAt > now - 30000 ? 0 : 1
+    });
+  });
+  scheduleReviewState = null;
+  if (W.A && W.A.sday && earliest) W.A.sday(earliest);
+  W.save();
+  W.close();
+  W.tab = "today";
+  W.render(1);
+  W.toast("Scheduled " + picked.length + " task" + (picked.length === 1 ? "" : "s") + (st.notif ? " with reminders" : ""), 1);
+};
+
 async function handleIncomingShare(payload) {
   if (!payload || !W.S) return;
   const title = String(payload.title || "").trim();
@@ -1062,6 +1446,24 @@ async function handleIncomingShare(payload) {
   const u = rawUrl || (combinedHead.match(/https?:\/\/[^\s)]+/) || [""])[0];
 
   if (files.length) {
+    const f0 = files[0];
+    if (isSpreadsheetFile(f0.name || "", f0.type || "")) {
+      W.toast("Reading schedule spreadsheet…");
+      try {
+        const res = await parseScheduleFileObj(f0, text);
+        if (res.tasks.length) {
+          openScheduleReviewSheet({ title: res.title, tasks: res.tasks, previews: [] });
+          W.toast("Found " + res.tasks.length + " task" + (res.tasks.length === 1 ? "" : "s") + " — review & schedule");
+          return;
+        }
+        W.toast("No dated tasks found in that spreadsheet.");
+        A.schimp();
+        return;
+      } catch (e) {
+        W.toast((e && e.message) || "Couldn’t read that spreadsheet.");
+        return;
+      }
+    }
     W.toast("Reading shared file…");
     const res = await extractFileDetails(files[0]);
     if (res.kind === "ics") {
@@ -1290,7 +1692,7 @@ function remHtml() {
   }
   const r = nat.rem, on = r.perm === "granted";
   return '<div class="gn2"><div class="row sp"><span>Notifications</span><b>' + (on ? "allowed" : r.perm === "denied" ? "blocked" : "not allowed yet") + '</b></div>' +
-    (on ? '<div class="row sp" style="margin-top:6px"><span>Exact alarms</span><b>' + (r.exact === "granted" ? "on" : "off") + '</b></div><div class="mu" style="margin-top:6px">' + r.count + ' reminder' + (r.count == 1 ? "" : "s") + ' scheduled offline for the next 14 days (with Done &amp; +5m Snooze actions).</div>' : "") +
+    (on ? '<div class="row sp" style="margin-top:6px"><span>Exact alarms</span><b>' + (r.exact === "granted" ? "on" : "off") + '</b></div><div class="mu" style="margin-top:6px">' + r.count + ' reminder' + (r.count == 1 ? "" : "s") + ' scheduled offline for the next 30 days (with Done &amp; +5m Snooze actions).</div>' : "") +
     '<div class="row" style="margin-top:10px;flex-wrap:wrap">' + (on ? "" : '<button class="btn" data-a="remperm">Allow notifications</button>') + (on && r.exact !== "granted" ? '<button class="btn s" data-a="remexact">Allow exact alarms</button>' : "") + (on ? '<button class="btn s" data-a="remtest">Send a test</button>' : "") + '</div>' +
     '<label class="sw" style="margin-top:10px"><input type="checkbox" data-a="calsync"' + (nat.calEnabled() ? " checked" : "") + '> Sync dates to my phone Calendar app</label>' +
     '<div class="mu" style="margin-top:2px">Works offline using Android’s built-in Calendar (Google / Samsung Calendar) with 1-day &amp; 1-hour alerts — no OAuth needed.</div></div>';
@@ -1560,6 +1962,20 @@ W.SKH = {
 document.addEventListener("input", e => {
   const t = e.target;
   if (t.dataset && t.dataset.ai) { const c = aiCfg(); c[t.dataset.ai] = t.value.trim(); aiSave(c); return; }
+  if (t.dataset && t.dataset.schf && scheduleReviewState) {
+    const it = scheduleReviewState.tasks[+t.dataset.schidx];
+    if (it) {
+      const f = t.dataset.schf;
+      if (f === "dur") it.dur = Math.max(0, parseInt(t.value, 10) || 0);
+      else it[f] = t.value;
+      if (f === "title" || f === "date") {
+        it.dup = isExistingDuplicateTask(it);
+        updateScheduleReviewHeader();
+      }
+    }
+    return;
+  }
+  if (t.id === "sch_def_tm" && scheduleReviewState) { scheduleReviewState.defTime = t.value || "09:00"; return; }
   if (t.id === "cinv_em") {
     const parsed = parseTeammateInput(t.value, "");
     const match = savedTeammates().find(m => m.email === parsed.email);
@@ -1572,6 +1988,20 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", e => {
   const t = e.target;
+  if (t.dataset && t.dataset.schf && scheduleReviewState) {
+    const it = scheduleReviewState.tasks[+t.dataset.schidx];
+    if (it) {
+      const f = t.dataset.schf;
+      if (f === "dur") it.dur = Math.max(0, parseInt(t.value, 10) || 0);
+      else it[f] = t.value;
+      if (f === "date" || f === "title") it.dup = isExistingDuplicateTask(it);
+      updateScheduleReviewHeader();
+    }
+    return;
+  }
+  if (t.id === "sch_notif" && scheduleReviewState) { scheduleReviewState.notif = !!t.checked; updateScheduleReviewHeader(); return; }
+  if (t.id === "sch_def_tm" && scheduleReviewState) { scheduleReviewState.defTime = t.value || "09:00"; return; }
+  if (t.id === "sch_lead" && scheduleReviewState) { scheduleReviewState.lead = parseInt(t.value, 10) || 0; return; }
   if (t.id === "cinv_sel") {
     const em = t.value.trim().toLowerCase();
     selTeammate = em;
@@ -1608,9 +2038,21 @@ addEventListener("offline", () => { if (sync) sync.setStatus(); });
 if (typeof document !== "undefined") {
   document.addEventListener("paste", e => {
     const sh = $("sh");
-    if (!sh || !sh.classList.contains("o") || !$("imf")) return;
+    if (!sh || !sh.classList.contains("o")) return;
     const files = e.clipboardData && e.clipboardData.files;
-    if (files && files.length) {
+    if (!files || !files.length) return;
+    if ($("sch_f")) {
+      e.preventDefault();
+      const extraText = ($("sch_tx") && $("sch_tx").value.trim()) || "";
+      if (!aiReady()) { W.toast("Add a free Gemini API key above to scan pasted schedule photos"); return; }
+      W.toast("Reading pasted schedule photo…");
+      parseScheduleFileObj(files[0], extraText).then(r => {
+        if (r.tasks && r.tasks.length) openScheduleReviewSheet({ title: r.title, tasks: r.tasks, previews: r.previewUrl ? [r.previewUrl] : [] });
+        else W.toast("No dated tasks found in that image.");
+      }).catch(err => W.toast((err && err.message) || "Couldn’t read pasted image."));
+      return;
+    }
+    if ($("imf")) {
       e.preventDefault();
       handleIncomingShare({ text: ($("imt") && $("imt").value.trim()) || "", files: [files[0]] });
     }

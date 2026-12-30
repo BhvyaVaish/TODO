@@ -70,6 +70,36 @@ export async function extractFromFile({ key, model, name, mimeType, base64, toda
   const s = raw.indexOf("{"), e = raw.lastIndexOf("}");
   return JSON.parse(s >= 0 && e > s ? raw.slice(s, e + 1) : raw);
 }
+// Reads a handwritten/printed schedule photo, Excel/Sheets screenshot, or PDF with Gemini multimodal and returns dated tasks with priorities.
+export async function extractScheduleFromFile({ key, model, name, mimeType, base64, today, extraText, fetchImpl }) {
+  const d = today || new Date().toISOString().slice(0, 10);
+  const wd = new Date(d + "T12:00:00").toLocaleDateString("en-US", { weekday: "long" });
+  const prompt = "Today is " + d + " (" + wd + ").\n" +
+    "Carefully read this schedule" + (name ? " (" + name + ")" : "") + " — it may be a handwritten diary/notebook page, whiteboard photo, printed timetable, or an Excel/Google Sheets screenshot/table.\n" +
+    (extraText ? "Extra context from user: " + String(extraText).slice(0, 1500) + "\n" : "") +
+    "Extract EVERY scheduled task/action item mapped to its designated date.\n" +
+    "Rules:\n" +
+    "- Carry down dates for blank/merged cells beneath a date header.\n" +
+    "- For weekly/column grids, read each task under its matching day/date header.\n" +
+    "- Resolve weekday names ('Monday', 'Fri', 'Tomorrow') and partial dates ('24 Dec', '25/12') relative to today (" + d + ", " + wd + "). Infer the upcoming year if omitted.\n" +
+    "- Parse 12h/24h times into 24-hour 'HH:MM'. For ranges like '2:00 PM - 3:30 PM', set time='14:00' and dur=90.\n" +
+    "- Detect priority cues: stars, asterisks, exclamation marks, red/highlighted cells, bold urgency markers, 'URGENT', 'HIGH', 'P1', 'ASAP', 'MUST' -> 'high'; 'MEDIUM', 'MED', 'P2' -> 'medium'; otherwise 'normal'.\n" +
+    "- If an item is crossed out or ticked complete, set done=true; otherwise done=false.\n" +
+    "- Output compact JSON ONLY (no markdown, no explanation) with exact schema:\n" +
+    "{\"title\":string|null,\"tasks\":[{\"title\":string,\"date\":\"YYYY-MM-DD\",\"time\":\"HH:MM\"|null,\"dur\":number|null,\"priority\":\"high\"|\"medium\"|\"normal\",\"notes\":string|null,\"done\":boolean}]}.\n" +
+    "If a task has no clear date anywhere on the page, use \"" + d + "\". Do not invent tasks that are not in the schedule.";
+  const parts = [{ text: prompt }];
+  if (base64) parts.push({ inlineData: { mimeType: mimeType || "application/octet-stream", data: base64 } });
+  const body = {
+    contents: [{ role: "user", parts }],
+    generationConfig: { temperature: 0 }
+  };
+  const r = parseResponse(await call(model || DEFAULT_MODEL, key, body, fetchImpl));
+  if (!r.text) throw new Error("Couldn’t read a schedule from this file.");
+  const raw = r.text.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
+  const s = raw.indexOf("{"), e = raw.lastIndexOf("}");
+  return JSON.parse(s >= 0 && e > s ? raw.slice(s, e + 1) : raw);
+}
 export async function testKey({ key, model, fetchImpl }) {
   const r = await call(model || DEFAULT_MODEL, key, { contents: [{ role: "user", parts: [{ text: "Reply with the single word: ready" }] }], generationConfig: { temperature: 0, maxOutputTokens: 20 } }, fetchImpl);
   return parseResponse(r).text || "ok";

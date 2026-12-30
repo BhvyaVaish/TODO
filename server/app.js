@@ -6,7 +6,7 @@ import { openDb, VALID_COLS } from "./db.js";
 import { createAuthService, normalizeEmail, validateEmail } from "./auth.js";
 import { scrapeCompetitionUrl } from "./scraper.js";
 import { buildUserIcs } from "./ics.js";
-import { askGemini, extractFromFile, testKey, DEFAULT_MODEL } from "../src/ai.js";
+import { askGemini, extractFromFile, extractScheduleFromFile, testKey, DEFAULT_MODEL } from "../src/ai.js";
 import { getVapidConfig, sendWebPush } from "./push.js";
 
 const MIME = {
@@ -559,6 +559,28 @@ export function createApp(options = {}) {
         return json(res, 200, meta);
       }
 
+      if (req.method === "POST" && pathname === "/api/ai/extract-schedule") {
+        const user = auth.authenticate(bearerToken(req, url));
+        if (!user) return json(res, 401, { error: "Sign in to use the server AI extractor, or add your own Gemini key in You → AI." });
+        if (!serverGeminiKey) return json(res, 503, { error: "Server AI key is not configured. Add your own Gemini key in You → AI." });
+        if (!rateLimit(`ai:${user.uid}`, 20, 60_000)) return json(res, 429, { error: "Rate limit reached. Try again in a minute." });
+        const body = await readJsonBody(req);
+        if ((!body.base64 || typeof body.base64 !== "string") && !body.extraText) {
+          return json(res, 400, { error: "File data or schedule text is required." });
+        }
+        const sched = await extractScheduleFromFile({
+          key: serverGeminiKey,
+          model: body.model || serverGeminiModel,
+          name: String(body.name || ""),
+          mimeType: String(body.mimeType || "application/octet-stream"),
+          base64: typeof body.base64 === "string" ? body.base64 : "",
+          today: body.today ? String(body.today) : undefined,
+          extraText: body.extraText ? String(body.extraText) : "",
+          fetchImpl
+        });
+        return json(res, 200, sched);
+      }
+
       // ---- Server-side AI Proxy (uses server GEMINI_API_KEY when client doesn't provide one) ----
       if (req.method === "POST" && pathname === "/api/ai/chat") {
         const user = auth.authenticate(bearerToken(req, url));
@@ -604,6 +626,28 @@ export function createApp(options = {}) {
           fetchImpl
         });
         return json(res, 200, meta);
+      }
+
+      if (req.method === "POST" && pathname === "/api/ai/extract-schedule") {
+        const user = auth.authenticate(bearerToken(req, url));
+        if (!user) return json(res, 401, { error: "Sign in to use the server AI extractor, or add your own Gemini key in You → AI." });
+        if (!serverGeminiKey) return json(res, 503, { error: "Server AI key is not configured. Add your own Gemini key in You → AI." });
+        if (!rateLimit(`ai:${user.uid}`, 20, 60_000)) return json(res, 429, { error: "Rate limit reached. Try again in a minute." });
+        const body = await readJsonBody(req);
+        if ((!body.base64 || typeof body.base64 !== "string") && !body.extraText) {
+          return json(res, 400, { error: "File data or schedule text is required." });
+        }
+        const sched = await extractScheduleFromFile({
+          key: serverGeminiKey,
+          model: body.model || serverGeminiModel,
+          name: String(body.name || ""),
+          mimeType: String(body.mimeType || "application/octet-stream"),
+          base64: typeof body.base64 === "string" ? body.base64 : "",
+          today: body.today ? String(body.today) : undefined,
+          extraText: body.extraText ? String(body.extraText) : "",
+          fetchImpl
+        });
+        return json(res, 200, sched);
       }
 
       // ---- Web Push Subscriptions & Test Delivery ----

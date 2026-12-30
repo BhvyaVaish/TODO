@@ -170,7 +170,7 @@ export async function reschedule() {
         const mine = pend.notifications.filter(n => n.id !== 2147483001);
         if (mine.length) await LocalNotifications.cancel({ notifications: mine.map(n => ({ id: n.id })) });
         const used = new Set([2147483001]);
-        const list = window.planReminders(14).map(p => {
+        const list = window.planReminders(30).map(p => {
           const isTaskRem = p.key.startsWith("tr:") || p.key.startsWith("t:");
           const taskId = isTaskRem ? p.key.split(":")[1] : "";
           return {

@@ -9,6 +9,8 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.TypedValue;
 import android.view.View;
 import android.widget.RemoteViews;
@@ -42,26 +44,63 @@ public class TodayWidgetProvider extends AppWidgetProvider {
             String kind = intent.getStringExtra("k");
             String id = intent.getStringExtra("id");
             if (kind != null && id != null) {
-                WidgetStore.toggle(context, kind, id);
-                refreshAll(context);
+                int newState = WidgetStore.toggle(context, kind, id);
+                if (newState >= 0) {
+                    boolean scrollTop = (newState == 1);
+                    refreshAll(context, scrollTop);
+                    if (scrollTop) {
+                        scheduleScrollToTop(context, goAsync());
+                    }
+                }
             }
         } else if (ACTION_REFRESH.equals(action)
             || Intent.ACTION_DATE_CHANGED.equals(action)
             || Intent.ACTION_TIME_CHANGED.equals(action)
             || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
-            refreshAll(context);
+            refreshAll(context, false);
         }
     }
 
+    private static void scheduleScrollToTop(Context context, final PendingResult pending) {
+        final Context appCtx = context.getApplicationContext();
+        final AppWidgetManager manager = AppWidgetManager.getInstance(appCtx);
+        final int[] ids = manager.getAppWidgetIds(new ComponentName(appCtx, TodayWidgetProvider.class));
+        if (ids == null || ids.length == 0) {
+            if (pending != null) pending.finish();
+            return;
+        }
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    RemoteViews scrollRv = new RemoteViews(appCtx.getPackageName(), R.layout.widget_today);
+                    scrollRv.setScrollPosition(R.id.widget_list, 0);
+                    manager.partiallyUpdateAppWidget(ids, scrollRv);
+                } catch (Exception ignored) {
+                } finally {
+                    if (pending != null) pending.finish();
+                }
+            }
+        }, 220);
+    }
+
     static void refreshAll(Context context) {
+        refreshAll(context, false);
+    }
+
+    static void refreshAll(Context context, boolean scrollToTop) {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         int[] ids = manager.getAppWidgetIds(new ComponentName(context, TodayWidgetProvider.class));
         if (ids == null || ids.length == 0) return;
-        for (int id : ids) update(context, manager, id);
+        for (int id : ids) update(context, manager, id, scrollToTop);
         manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list);
     }
 
     static void update(Context context, AppWidgetManager manager, int widgetId) {
+        update(context, manager, widgetId, false);
+    }
+
+    static void update(Context context, AppWidgetManager manager, int widgetId, boolean scrollToTop) {
         RemoteViews rv = new RemoteViews(context.getPackageName(), R.layout.widget_today);
 
         Intent svc = new Intent(context, TodayWidgetService.class);
@@ -129,6 +168,10 @@ public class TodayWidgetProvider extends AppWidgetProvider {
             rv.setOnClickPendingIntent(R.id.widget_next, datesPi);
         } else {
             rv.setViewVisibility(R.id.widget_next, View.GONE);
+        }
+
+        if (scrollToTop) {
+            rv.setScrollPosition(R.id.widget_list, 0);
         }
 
         manager.updateAppWidget(widgetId, rv);

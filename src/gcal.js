@@ -122,7 +122,8 @@ export function buildWantedGcalEvents(S, opts = {}) {
     if (!t || t.rep || t.mid || t.done || t.gcalExtId || !t.date || !/^\d{4}-\d{2}-\d{2}$/.test(t.date)) return;
     const skKey = "t:" + t.id;
     const tb = buildEventTime(t.date, t.time || "", t.dur || 30, tz);
-    const desc = [t.link ? `Link: ${t.link}` : "", t.notes || ""].filter(Boolean).join("\n");
+    const prioTag = t.prio === 2 ? "[High priority]" : (t.prio === 1 ? "[Medium priority]" : "");
+    const desc = [prioTag, t.link ? `Link: ${t.link}` : "", t.notes || ""].filter(Boolean).join("\n");
     const body = {
       summary: t.t || "Task",
       ...(desc ? { description: desc } : {}),

@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -37,6 +39,30 @@ final class WidgetStore {
         try { return new JSONObject(s); } catch (JSONException e) { return null; }
     }
 
+    /** Sort undone tasks first (in original priority/time order), done tasks at the bottom (latest checked bottom-most). */
+    private static void orderItems(List<JSONObject> list) {
+        for (int i = 0; i < list.size(); i++) {
+            JSONObject it = list.get(i);
+            if (!it.has("o")) {
+                try { it.put("o", i); } catch (JSONException ignored) { }
+            }
+        }
+        Collections.sort(list, new Comparator<JSONObject>() {
+            @Override
+            public int compare(JSONObject a, JSONObject b) {
+                int da = a.optInt("dn", 0) == 1 ? 1 : 0;
+                int db = b.optInt("dn", 0) == 1 ? 1 : 0;
+                if (da != db) return da - db;
+                if (da == 1) {
+                    long ta = a.optLong("doneAt", 0L);
+                    long tb = b.optLong("doneAt", 0L);
+                    if (ta != tb) return Long.compare(ta, tb);
+                }
+                return Integer.compare(a.optInt("o", 0), b.optInt("o", 0));
+            }
+        });
+    }
+
     /** Items for today's date, or an empty list if the snapshot is missing/outdated. */
     static synchronized List<JSONObject> itemsForToday(Context c) {
         List<JSONObject> out = new ArrayList<>();
@@ -50,6 +76,7 @@ final class WidgetStore {
             JSONObject it = items.optJSONObject(i);
             if (it != null) out.add(it);
         }
+        orderItems(out);
         return out;
     }
 
@@ -84,29 +111,52 @@ final class WidgetStore {
         return new int[] { done, total };
     }
 
-    /** Flip an item in the snapshot and remember the change so the web app can apply it when it next opens. */
-    static synchronized void toggle(Context c, String kind, String id) {
+    /**
+     * Flip an item in the snapshot, move completed items to the bottom-most position,
+     * and queue the change so the web app applies it when next opened.
+     * Returns 1 when marked done, 0 when marked undone, or -1 if unchanged.
+     */
+    static synchronized int toggle(Context c, String kind, String id) {
         JSONObject snap = snapshot(c);
-        if (snap == null) return;
+        if (snap == null) return -1;
         String date = today();
         JSONObject days = snap.optJSONObject("days");
         JSONObject day = days == null ? null : days.optJSONObject(date);
         JSONArray items = day == null ? null : day.optJSONArray("items");
-        if (items == null) return;
+        if (items == null) return -1;
         try {
+            List<JSONObject> list = new ArrayList<>();
+            JSONObject target = null;
             for (int i = 0; i < items.length(); i++) {
                 JSONObject it = items.optJSONObject(i);
-                if (it == null || !kind.equals(it.optString("k")) || !id.equals(it.optString("id"))) continue;
-                int now = it.optInt("dn", 0) == 1 ? 0 : 1;
-                it.put("dn", now);
-                JSONArray pending = new JSONArray(prefs(c).getString(KEY_PENDING, "[]"));
-                JSONObject p = new JSONObject();
-                p.put("k", kind); p.put("id", id); p.put("date", date); p.put("done", now);
-                pending.put(p);
-                prefs(c).edit().putString(KEY_SNAPSHOT, snap.toString()).putString(KEY_PENDING, pending.toString()).apply();
-                return;
+                if (it == null) continue;
+                if (!it.has("o")) it.put("o", i);
+                list.add(it);
+                if (target == null && kind.equals(it.optString("k")) && id.equals(it.optString("id"))) {
+                    target = it;
+                }
             }
-        } catch (JSONException ignored) { }
+            if (target == null) return -1;
+            int now = target.optInt("dn", 0) == 1 ? 0 : 1;
+            target.put("dn", now);
+            if (now == 1) {
+                target.put("doneAt", System.currentTimeMillis());
+            } else {
+                target.remove("doneAt");
+            }
+            orderItems(list);
+            JSONArray sorted = new JSONArray();
+            for (JSONObject it : list) sorted.put(it);
+            day.put("items", sorted);
+            JSONArray pending = new JSONArray(prefs(c).getString(KEY_PENDING, "[]"));
+            JSONObject p = new JSONObject();
+            p.put("k", kind); p.put("id", id); p.put("date", date); p.put("done", now);
+            pending.put(p);
+            prefs(c).edit().putString(KEY_SNAPSHOT, snap.toString()).putString(KEY_PENDING, pending.toString()).apply();
+            return now;
+        } catch (JSONException ignored) {
+            return -1;
+        }
     }
 
     /** Returns and clears the queued widget ticks. */

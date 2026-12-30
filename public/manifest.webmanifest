@@ -53,11 +53,16 @@
             "text/calendar",
             "text/markdown",
             "text/csv",
+            "text/tab-separated-values",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             ".png",
             ".jpg",
             ".jpeg",
             ".webp",
             ".pdf",
+            ".xlsx",
+            ".csv",
+            ".tsv",
             ".txt",
             ".md",
             ".ics"
@@ -72,6 +77,9 @@
       "accept": {
         "image/*": [".png", ".jpg", ".jpeg", ".webp"],
         "application/pdf": [".pdf"],
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
+        "text/csv": [".csv"],
+        "text/tab-separated-values": [".tsv"],
         "text/calendar": [".ics"],
         "text/plain": [".txt", ".md"]
       }
