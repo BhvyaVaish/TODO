@@ -6,8 +6,9 @@ import { hash } from "./sync.js";
 export const isNative = Capacitor.isNativePlatform();
 const WidgetBridge = registerPlugin("WidgetBridge");
 const TodoNative = registerPlugin("TodoNative");
-const CH = "todo";
+const CH = "todo_silent";
 const REM_ACTION_TYPE = "sk_rem";
+const NOTE_ACTION_TYPE = "sk_note";
 export const rem = { perm: "unknown", exact: "unknown", count: 0, cal: false, calGranted: false };
 export const bio = { available: false, enrolled: false, biometric: false, label: "" };
 export const gauth = { configured: false, hasGoogleServices: false, clientId: "" };
@@ -96,12 +97,13 @@ export async function biometricAuth(title, subtitle) {
   }
 }
 
-export async function shareFile(filename, content, mimeType) {
+export async function shareFile(filename, content, mimeType, isBase64 = false) {
   if (!isNative) return false;
   await TodoNative.shareFile({
     filename: filename || "todo-export.txt",
     content: String(content || ""),
-    mimeType: mimeType || "text/plain"
+    mimeType: mimeType || "text/plain",
+    base64: !!isBase64
   });
   return true;
 }
@@ -147,13 +149,45 @@ export async function testNotification() {
   await LocalNotifications.schedule({
     notifications: [{
       id: 2147483001,
-      title: "TODO test",
-      body: "Exact offline reminders are working.",
+      title: "TODO silent test",
+      body: "Silent notifications are working.",
       channelId: CH,
-      schedule: { at: new Date(Date.now() + 10000), allowWhileIdle: true },
+      schedule: { at: new Date(Date.now() + 5000), allowWhileIdle: true },
       extra: { key: "test:0" }
     }]
   });
+}
+
+export async function testRingingAlarm() {
+  if (!isNative) return;
+  await TodoNative.testRingingAlarm({ delaySec: 5 });
+}
+
+export async function takePendingAlarmActions() {
+  if (!isNative || !window.S) return false;
+  let changed = false;
+  try {
+    const r = await TodoNative.takePendingAlarmActions();
+    for (const a of (r && r.items) || []) {
+      if (!a || !a.itemId) continue;
+      if (a.kind === "n") {
+        const n = window.getN && window.getN(a.itemId);
+        if (!n) continue;
+        if (a.action === "snooze") {
+          const tg = new Date(a.at || (Date.now() + 5 * 60000));
+          n.rem = 1; n.remAt = tg.getTime();
+          n.remDate = window.ds(tg);
+          n.remTime = ("0" + tg.getHours()).slice(-2) + ":" + ("0" + tg.getMinutes()).slice(-2);
+          n.nf = 0; n.upd = Date.now(); changed = true;
+        }
+      } else {
+        if (a.action === "done" && window.A && window.A.rmdone) { window.A.rmdone(a.itemId); changed = true; }
+        else if (a.action === "snooze" && window.A && window.A.rmsnz) { window.A.rmsnz(a.itemId); changed = true; }
+      }
+    }
+  } catch {}
+  if (changed) { window.save(); window.render(); }
+  return changed;
 }
 
 export async function reschedule() {
@@ -163,6 +197,19 @@ export async function reschedule() {
   try {
     try { await WidgetBridge.setSnapshot({ json: window.widgetSnapshot() }); } catch {}
     try {
+      const planned = window.planReminders(30);
+      const alarms = planned.filter(p => !!p.alarm).map(p => ({
+        key: p.key,
+        title: p.title,
+        body: p.body,
+        at: p.at,
+        kind: p.kind || (p.key.startsWith("nr:") ? "n" : "t"),
+        itemId: p.itemId || p.key.split(":")[1] || ""
+      }));
+      const silent = planned.filter(p => !p.alarm);
+
+      try { await TodoNative.syncRingingAlarms({ alarms }); } catch (e) { console.error("alarm sync failed", e); }
+
       const st = await LocalNotifications.checkPermissions();
       rem.perm = st.display;
       if (st.display === "granted") {
@@ -170,21 +217,24 @@ export async function reschedule() {
         const mine = pend.notifications.filter(n => n.id !== 2147483001);
         if (mine.length) await LocalNotifications.cancel({ notifications: mine.map(n => ({ id: n.id })) });
         const used = new Set([2147483001]);
-        const list = window.planReminders(30).map(p => {
+        const list = silent.map(p => {
           const isTaskRem = p.key.startsWith("tr:") || p.key.startsWith("t:");
-          const taskId = isTaskRem ? p.key.split(":")[1] : "";
+          const isNoteRem = p.key.startsWith("nr:");
+          const itemId = p.itemId || p.key.split(":")[1] || "";
           return {
             id: idFor(p.key, used),
             title: p.title,
             body: p.body,
             channelId: CH,
-            actionTypeId: isTaskRem && taskId ? REM_ACTION_TYPE : undefined,
+            actionTypeId: isTaskRem && itemId ? REM_ACTION_TYPE : (isNoteRem && itemId ? NOTE_ACTION_TYPE : undefined),
             schedule: { at: new Date(p.at), allowWhileIdle: true },
-            extra: { key: p.key, taskId }
+            extra: { key: p.key, taskId: isTaskRem ? itemId : "", noteId: isNoteRem ? itemId : "" }
           };
         });
         if (list.length) await LocalNotifications.schedule({ notifications: list });
-        rem.count = list.length;
+        rem.count = list.length + alarms.length;
+      } else {
+        rem.count = alarms.length;
       }
     } catch (e) { console.error("reschedule failed", e); }
     try { await calendarSync(); } catch (e) { console.error("calendar sync failed", e); }
@@ -300,32 +350,35 @@ export async function takeWidgetPending() {
 
 export async function initNative(hooks = {}) {
   if (!isNative) return;
-  try {
-    await LocalNotifications.createChannel({
-      id: CH,
-      name: "TODO reminders",
-      description: "Task, goal, habit and deadline reminders",
-      importance: 4,
-      visibility: 1,
-      vibration: true
-    });
-  } catch {}
+  try { await TodoNative.ensureAlarmChannels(); } catch {}
   try {
     await LocalNotifications.registerActionTypes({
-      types: [{
-        id: REM_ACTION_TYPE,
-        actions: [
-          { id: "done", title: "Done" },
-          { id: "snooze", title: "+5m Snooze" }
-        ]
-      }]
+      types: [
+        {
+          id: REM_ACTION_TYPE,
+          actions: [
+            { id: "done", title: "Done" },
+            { id: "snooze", title: "+5m Snooze" }
+          ]
+        },
+        {
+          id: NOTE_ACTION_TYPE,
+          actions: [
+            { id: "snooze_note", title: "+5m Snooze" }
+          ]
+        }
+      ]
     });
   } catch {}
 
-  await Promise.all([takeWidgetPending(), refreshRem(), refreshBio(), refreshGoogleAuth()]);
+  await Promise.all([takeWidgetPending(), takePendingAlarmActions(), refreshRem(), refreshBio(), refreshGoogleAuth()]);
   await reschedule();
 
-  // Pull any cold-start Share-to-TODO payload, shortcut action, or invite deep link
+  // Pull any cold-start Share-to-TODO payload, shortcut action, invite deep link, or note notification
+  try {
+    const pn = await TodoNative.takePendingOpenNote();
+    if (pn && pn.noteId && window.openNote) { window.tab = "notes"; window.render(1); window.openNote(pn.noteId); }
+  } catch {}
   try {
     const ps = await TodoNative.takePendingShare();
     if (ps && ps.payload && hooks.onShare) hooks.onShare(hydrateNativeShare(ps.payload));
@@ -338,6 +391,10 @@ export async function initNative(hooks = {}) {
     const pi = await TodoNative.takePendingInviteUrl();
     if (pi && pi.url && hooks.onInviteUrl) hooks.onInviteUrl(pi.url);
   } catch {}
+
+  TodoNative.addListener("openNote", ev => {
+    if (ev && ev.noteId && window.openNote) { window.tab = "notes"; window.render(1); window.openNote(ev.noteId); }
+  }).catch(() => {});
 
   TodoNative.addListener("shareReceived", raw => {
     const p = hydrateNativeShare(raw);
@@ -358,7 +415,11 @@ export async function initNative(hooks = {}) {
     App.minimizeApp();
   });
   App.addListener("resume", async () => {
-    await takeWidgetPending();
+    await Promise.all([takeWidgetPending(), takePendingAlarmActions()]);
+    try {
+      const pn = await TodoNative.takePendingOpenNote();
+      if (pn && pn.noteId && window.openNote) { window.tab = "notes"; window.render(1); window.openNote(pn.noteId); }
+    } catch {}
     try {
       const ps = await TodoNative.takePendingShare();
       if (ps && ps.payload && hooks.onShare) hooks.onShare(hydrateNativeShare(ps.payload));
@@ -380,6 +441,7 @@ export async function initNative(hooks = {}) {
   LocalNotifications.addListener("localNotificationActionPerformed", ev => {
     const extra = (ev.notification && ev.notification.extra) || {};
     const taskId = extra.taskId || "";
+    const noteId = extra.noteId || "";
     if (ev.actionId === "done" && taskId && window.A && window.A.rmdone) {
       window.A.rmdone(taskId);
       return;
@@ -388,9 +450,19 @@ export async function initNative(hooks = {}) {
       window.A.rmsnz(taskId);
       return;
     }
+    if (ev.actionId === "snooze_note" && noteId && window.A && window.A.nrsnz) {
+      window.A.nrsnz(noteId);
+      return;
+    }
+    if (noteId && window.openNote) {
+      window.tab = "notes";
+      window.render(1);
+      window.openNote(noteId);
+      return;
+    }
     const k = extra.key || "";
     const p = k.split(":")[0];
-    window.tab = p === "m" ? "comps" : (p === "g" || p === "h") ? "goals" : "today";
+    window.tab = p === "m" ? "comps" : (p === "g" || p === "h") ? "goals" : (p === "nr" ? "notes" : "today");
     window.render(1);
   });
 }

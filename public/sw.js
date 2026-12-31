@@ -171,6 +171,8 @@ self.addEventListener("push", event => {
     badge: "./icons/icon-192.png",
     tag: payload.tag || (taskId ? "todo-rem-" + taskId : "todo-push"),
     renotify: true,
+    silent: !!payload.silent,
+    requireInteraction: !!payload.requireInteraction,
     data: { url, taskId },
     actions: taskId ? [{ action: "done", title: "Done" }, { action: "snooze", title: "+5m Snooze" }] : []
   };

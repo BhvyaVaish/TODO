@@ -138,9 +138,10 @@ final class WidgetStore {
             }
             if (target == null) return -1;
             int now = target.optInt("dn", 0) == 1 ? 0 : 1;
+            long nowMs = System.currentTimeMillis();
             target.put("dn", now);
             if (now == 1) {
-                target.put("doneAt", System.currentTimeMillis());
+                target.put("doneAt", nowMs);
             } else {
                 target.remove("doneAt");
             }
@@ -150,7 +151,7 @@ final class WidgetStore {
             day.put("items", sorted);
             JSONArray pending = new JSONArray(prefs(c).getString(KEY_PENDING, "[]"));
             JSONObject p = new JSONObject();
-            p.put("k", kind); p.put("id", id); p.put("date", date); p.put("done", now);
+            p.put("k", kind); p.put("id", id); p.put("date", date); p.put("done", now); p.put("at", nowMs);
             pending.put(p);
             prefs(c).edit().putString(KEY_SNAPSHOT, snap.toString()).putString(KEY_PENDING, pending.toString()).apply();
             return now;

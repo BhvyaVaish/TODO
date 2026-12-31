@@ -1,7 +1,8 @@
 // Local-first sync engine. Pure logic: all I/O goes through the injected adapter/storage.
 export const COLS = ["tasks", "comps", "goals", "notes"];
 const SKIP = { tasks: [], comps: [], goals: [], notes: ["ver"] };          // fields kept on-device only
-export const SYNC_SET_KEYS = ["theme", "fs", "hap", "rem", "qh", "qs", "qe", "seen", "vault", "gcalIn", "gcalDismissed", "teammates"]; // settings that follow the account
+export const SYNC_SCHEMA = 2;
+export const SYNC_SET_KEYS = ["theme", "fs", "hap", "rem", "qh", "qs", "qe", "seen", "vault", "gcalIn", "gcalDismissed", "teammates", "tlog", "ai"]; // settings that follow the account
 const MAX_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 
 function sortKeys(v) {
@@ -66,18 +67,19 @@ export function createSync(o) {
   };
   const saveKnown = () => {
     for (const col of COLS) pruneDelMap(delKnown[col]);
-    try { o.storage.set(key(), JSON.stringify({ known, knownU, delKnown, unackedDel, metaKnown, knownMetaU })); } catch (e) {}
+    try { o.storage.set(key(), JSON.stringify({ schema: SYNC_SCHEMA, known, knownU, delKnown, unackedDel, metaKnown, knownMetaU })); } catch (e) {}
   };
   const loadKnown = () => {
     try {
       const r = o.storage.get(key());
       if (r) {
         const p = JSON.parse(r);
-        known = Object.assign(emptyMap(), p.known);
+        const sameSchema = p.schema === SYNC_SCHEMA;
+        known = sameSchema ? Object.assign(emptyMap(), p.known) : emptyMap();
         knownU = Object.assign(emptyMap(), p.knownU);
         delKnown = Object.assign(emptyMap(), p.delKnown);
         unackedDel = Object.assign(emptyMap(), p.unackedDel);
-        metaKnown = p.metaKnown || "";
+        metaKnown = sameSchema ? (p.metaKnown || "") : "";
         knownMetaU = Number(p.knownMetaU) || 0;
         return true;
       }
@@ -202,7 +204,7 @@ export function createSync(o) {
     const l = find(S, col, id), lu = l ? (l.u || 0) : 0, ru = r.u || 0;
     noteRemoteU(ru);
     const hasKnownItem = Object.prototype.hasOwnProperty.call(known[col], id);
-    const dirty = l ? known[col][id] !== hOf(l, col) : false;
+    const dirty = l && hasKnownItem ? known[col][id] !== hOf(l, col) : false;
     if (r.deleted) {
       delKnown[col][id] = Math.max(delKnown[col][id] || 0, ru);
       if (unackedDel[col][id] && ru >= unackedDel[col][id]) {
@@ -278,10 +280,18 @@ export function createSync(o) {
   function applyMeta(S, r) {
     if (!r) return;
     noteRemoteU(r.u || 0);
-    const metaDirty = metaKnown && metaKnown !== hash(stable(metaOf(S)));
-    if (!metaDirty && (r.u || 0) > (S.mu || 0)) { S.set = Object.assign(S.set || {}, r.set || {}); S.mu = r.u; }
+    const metaDirty = !!(metaKnown && metaKnown !== hash(stable(metaOf(S))));
+    const remoteSet = r.set || {};
+    if (!metaDirty && (r.u || 0) > (S.mu || 0)) {
+      S.set = Object.assign({}, S.set || {}, remoteSet);
+      S.mu = r.u;
+    } else if (!metaDirty && (r.u || 0) >= (S.mu || 0)) {
+      if (remoteSet.ai && remoteSet.ai.key && !(S.set && S.set.ai && S.set.ai.key)) {
+        S.set = Object.assign({}, S.set || {}, { ai: remoteSet.ai });
+      }
+    }
     S.stats = maxMerge(S.stats, r.stats); S.focus = maxMerge(S.focus, r.focus);
-    metaKnown = hash(stable(JSON.parse(JSON.stringify({ set: r.set || {}, stats: r.stats || {}, focus: r.focus || {} }))));
+    metaKnown = hash(stable(JSON.parse(JSON.stringify({ set: remoteSet, stats: r.stats || {}, focus: r.focus || {} }))));
     knownMetaU = Math.max(knownMetaU, r.u || 0);
   }
   function applyBatch(col, docs) {

@@ -5,16 +5,17 @@ function goalPausedOn(g,d){if(typeof isPausedOn=="function")return isPausedOn(g,
 function prioPrefix(t){return t&&t.prio==2?"★ High priority · ":""}
 function planReminders(H,nowMs){H=H||14;var out=[],t0=nowMs||Date.now(),s=S.set,rem=s.rem||"09:00",i,DEF="19:00";
  function quiet(h){if(!s.qh)return false;var n=mins(h),a=mins(s.qs),b=mins(s.qe);return a<=b?(n>=a&&n<b):(n>=a||n<b)}
- function add(key,title,body,ms,soft){if(ms<=t0+3000)return;if(soft&&quiet(tod(ms)))return;out.push({key:key,title:title,body:body,at:ms})}
+ function add(key,title,body,ms,soft,meta){if(ms<=t0+3000)return;if(soft&&quiet(tod(ms)))return;var obj={key:key,title:title,body:body,at:ms,alarm:!!(meta&&meta.alarm)};if(meta&&meta.kind)obj.kind=meta.kind;if(meta&&meta.itemId)obj.itemId=meta.itemId;out.push(obj)}
  var today=ds(new Date(t0));
  function dayOff(n){return plus(n,today)}
  var okT=typeof activeCompTask=="function"?activeCompTask:function(){return true};
  for(i=0;i<H;i++){var day=dayOff(i);
-  S.tasks.forEach(function(t){if(!okT(t))return;var pp=prioPrefix(t);if(t.remAt>t0&&!t.done&&i==0)add("tr:"+t.id,pp+t.t,(t.prio==2?"High priority reminder":t.prio==1?"Medium priority reminder":"Reminder"),t.remAt,false);if(!t.time)return;var due=t.rep?(matches(t,day)&&!(day==today&&t.hist.indexOf(day)>=0)):(t.date==day&&!t.done);if(due&&!(t.remAt>t0))add("t:"+t.id+":"+day,pp+t.t,(t.rem?"Reminder":"Starting now")+(t.prio==2?" · High priority":t.prio==1?" · Med priority":"")+(t.dur?" · "+t.dur+" min":""),atTime(day,t.time),false)});
+  S.tasks.forEach(function(t){if(!okT(t))return;var pp=prioPrefix(t),isAl=!!t.alarm;if(t.remAt>t0&&!t.done&&i==0)add("tr:"+t.id,(isAl?"Alarm · ":"")+pp+t.t,(isAl?"Ringing alarm · ":"")+(t.prio==2?"High priority reminder":t.prio==1?"Medium priority reminder":"Reminder"),t.remAt,false,{alarm:isAl,kind:"t",itemId:t.id});if(!t.time)return;var due=t.rep?(matches(t,day)&&!(day==today&&t.hist.indexOf(day)>=0)):(t.date==day&&!t.done);if(due&&!(t.remAt>t0))add("t:"+t.id+":"+day,(isAl?"Alarm · ":"")+pp+t.t,(isAl?"Ringing alarm":(t.rem?"Reminder":"Starting now"))+(t.prio==2?" · High priority":t.prio==1?" · Med priority":"")+(t.dur?" · "+t.dur+" min":""),atTime(day,t.time),false,{alarm:isAl,kind:"t",itemId:t.id})});
   S.goals.forEach(function(g){if(!isHab(g)||goalPausedOn(g,day))return;var ex=!!g.time,when=g.time||DEF,sd=g.sched,dueDay=sd.t=="weekly"?(g.hist.indexOf(day)>=0?false:wkCount(g,day)<sd.n||i>0):schedAny(g,day);if(!dueDay)return;if(day==today&&g.hist.indexOf(day)>=0)return;add("h:"+g.id+":"+day,g.t,"Habit reminder · streak "+streak(g),atTime(day,when),!ex)});
   if(i<7){var tk=S.tasks.filter(function(t){return okT(t)&&(t.rep?matches(t,day):t.date==day)}).filter(function(t){return!(day==today&&isDone(t,day))}).length,hb=S.goals.filter(function(g){return isHab(g)&&!goalPausedOn(g,day)&&schedAny(g,day)&&!(day==today&&g.hist.indexOf(day)>=0)}).length,dl=0,end=plus(7,day);
    S.comps.forEach(function(c){if(c.status=="Won"||c.status=="Lost")return;c.ms.forEach(function(m){if(!m.done&&m.date>=day&&m.date<=end)dl++})});
    if(tk+hb+dl>0)add("dg:"+day,"Your day · "+fday(day),tk+" task"+(tk==1?"":"s")+" · "+hb+" habit"+(hb==1?"":"s")+" · "+dl+" deadline"+(dl==1?"":"s")+" this week",atTime(day,rem),true)}}
+ (S.notes||[]).forEach(function(n){if(!n||!n.rem||n.nf||!n.remDate||!n.remTime)return;var ms=n.remAt>0?n.remAt:atTime(n.remDate,n.remTime);if(ms<=t0+3000||ms>t0+H*864e5)return;var snip=(n.body||"").replace(/\s+/g," ").trim().slice(0,90);add("nr:"+n.id,(n.alarm?"Note alarm · ":"Note · ")+(n.title||"Note reminder"),snip||"Scheduled note reminder",ms,false,{alarm:!!n.alarm,kind:"n",itemId:n.id})});
  S.comps.forEach(function(c){if(c.status=="Won"||c.status=="Lost")return;c.ms.forEach(function(m){if(m.done)return;[3,1,0].forEach(function(off){var day=plus(-off,m.date);if(day<today)return;add("m:"+m.id+":"+off,c.name,m.type+(off==0?" is due today":off==1?" is due tomorrow":" is due in 3 days"),atTime(day,rem),true)})})});
  S.goals.forEach(function(g){if(isHab(g)||progOf(g)>=100||!g.due||goalPausedOn(g,today))return;var n=days(g.due),d,end=plus(H-1,today),gWhen=g.time||rem,gSoft=!g.time;
   if(n<0){for(i=0;i<3;i++){var od=dayOff(i);if(!goalPausedOn(g,od))add("g:"+g.id+":od"+i,g.t,"Overdue · pick one small step today",atTime(od,gWhen),gSoft)}return}
@@ -28,11 +29,11 @@ function widgetSnapshot(){var okT=typeof activeCompTask=="function"?activeCompTa
  out.days[d]={items:items}}
  if(typeof upcoming=="function"){var nx=upcoming(60)[0];if(nx&&nx.c&&nx.m)out.next={name:nx.c.name,type:nx.m.type,date:nx.m.date}}
  return JSON.stringify(out)}
-function applyWidgetToggle(p){var d=p.date,k;
+function applyWidgetToggle(p){var d=p.date,k,at=p.at||Date.now();
  if(p.k=="t"){var t=getT(p.id);if(!t)return false;if(isDone(t,d)==!!p.done)return false;
-  if(t.rep){k=t.hist.indexOf(d);if(p.done&&k<0)t.hist.push(d);else if(!p.done&&k>=0)t.hist.splice(k,1)}
-  else if(t.mid){var c=getC(t.cid),m=c&&c.ms.filter(function(x){return x.id==t.mid})[0];if(m)setMs(c,m,!!p.done);else t.done=!!p.done}
-  else t.done=!!p.done;
+  if(t.rep){k=t.hist.indexOf(d);t.doneLog=t.doneLog||{};if(p.done&&k<0){t.hist.push(d);t.doneLog[d]=at;if(typeof pruneDoneLog=="function")pruneDoneLog(t);if(typeof addTaskLog=="function")addTaskLog(t,"done",fdate(d)+" (widget)",at)}else if(!p.done&&k>=0){t.hist.splice(k,1);delete t.doneLog[d];if(typeof addTaskLog=="function")addTaskLog(t,"undone",fdate(d)+" (widget)",at)}}
+  else if(t.mid){var c=getC(t.cid),m=c&&c.ms.filter(function(x){return x.id==t.mid})[0];if(m)setMs(c,m,!!p.done);else t.done=!!p.done;t.completedAt=p.done?at:0;if(typeof addTaskLog=="function")addTaskLog(t,p.done?"done":"undone","Widget",at)}
+  else{t.done=!!p.done;t.completedAt=p.done?at:0;if(typeof addTaskLog=="function")addTaskLog(t,p.done?"done":"undone","Widget",at)}
   S.stats[d]=Math.max(0,(S.stats[d]||0)+(p.done?1:-1));return true}
  if(p.k=="h"){var g=getG(p.id);if(!g)return false;k=g.hist.indexOf(d);if(p.done&&k<0){g.hist.push(d);return true}if(!p.done&&k>=0){g.hist.splice(k,1);return true}}
  return false}
@@ -71,7 +72,7 @@ function aiDescribe(c){var x=aiNorm(c),n=c.name;if(x.err)return{ok:false,text:"C
  if(n=="schedule_task")return{ok:true,text:"Change “"+x.task.t+"” → "+[x.date?fday(x.date):"",x.hasTime?(x.time||"no time"):"",x.dur!=null?x.dur+"m":"",x.hasPrio?(x.prio==2?"★ High":x.prio==1?"◆ Med":"Normal"):""].filter(Boolean).join(" · ")};
  return{ok:false,text:"Unknown action"}}
 function aiExec(c){var x=aiNorm(c),n=c.name;if(x.err)return"Skipped: "+x.err;
- if(n=="add_task"){newTask({t:x.t,date:x.date,time:x.time,dur:x.dur,rep:x.rep,prio:x.prio||0,link:x.link,rem:x.rem||0,remAt:x.remAt||0});return(x.rem?"Set reminder “":"Added task “")+x.t+"”"}
+ if(n=="add_task"){newTask({t:x.t,date:x.date,time:x.time,dur:x.dur,rep:x.rep,prio:x.prio||0,link:x.link,rem:x.rem||0,remAt:x.remAt||0,alarm:x.rem?1:0});return(x.rem?"Set reminder “":"Added task “")+x.t+"”"}
  if(n=="add_goal"){var g;if(x.kind=="daily"){g=newGoal({t:x.t,kind:"daily",time:x.time});applySched(g,x.sch)}else{g=newGoal({t:x.t,kind:x.kind,due:x.due,eff:x.eff});x.ms.forEach(function(m){g.ms.push({id:uid(),t:m,done:false})});g.next=nextDate(g)}return"Added "+(x.kind=="daily"?"habit":"goal")+" “"+x.t+"”"}
  if(n=="add_competition"){var cc=newComp({name:x.name,kind:x.kind,org:x.org,time:x.time,loc:x.loc,link:x.link,status:x.status,fee:x.fee,prize:x.prize,eff:x.eff});x.ms.forEach(function(m){addMs(cc,m.type,m.date)});return"Added “"+x.name+"” with "+x.ms.length+" date"+(x.ms.length==1?"":"s")}
  if(n=="add_note"){var nn=mkNote(x.body);nn.title=x.title;nn.tags=x.tags;return"Saved note “"+x.title+"”"}

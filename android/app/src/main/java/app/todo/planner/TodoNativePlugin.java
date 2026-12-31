@@ -76,6 +76,7 @@ public class TodoNativePlugin extends Plugin {
     private static JSObject pendingShare = null;
     private static JSObject pendingAction = null;
     private static String pendingInviteUrl = null;
+    private static String pendingNoteId = null;
     private static TodoNativePlugin activeInstance = null;
 
     @Override
@@ -132,6 +133,29 @@ public class TodoNativePlugin extends Plugin {
                 if (toEmit != null) inst.notifyListeners("shareReceived", toEmit, true);
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    static void dispatchOpenNote(String noteId) {
+        if (noteId == null || noteId.trim().isEmpty()) return;
+        JSObject obj = new JSObject();
+        obj.put("noteId", noteId.trim());
+        TodoNativePlugin inst;
+        synchronized (LOCK) {
+            pendingNoteId = noteId.trim();
+            inst = activeInstance;
+        }
+        if (inst != null) {
+            String emit;
+            synchronized (LOCK) {
+                emit = pendingNoteId;
+                pendingNoteId = null;
+            }
+            if (emit != null) {
+                JSObject payload = new JSObject();
+                payload.put("noteId", emit);
+                inst.notifyListeners("openNote", payload, true);
+            }
         }
     }
 
@@ -684,6 +708,7 @@ public class TodoNativePlugin extends Plugin {
         String rawName = call.getString("filename", "todo-export.txt");
         String content = call.getString("content", "");
         String mime = call.getString("mimeType", "text/plain");
+        boolean isBase64 = Boolean.TRUE.equals(call.getBoolean("base64", false));
         String safeName = rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
         if (safeName.isEmpty()) safeName = "todo-export.txt";
         try {
@@ -693,8 +718,9 @@ public class TodoNativePlugin extends Plugin {
                 return;
             }
             File out = new File(dir, safeName);
+            byte[] bytes = isBase64 ? Base64.decode(content, Base64.DEFAULT) : content.getBytes(StandardCharsets.UTF_8);
             try (FileOutputStream fos = new FileOutputStream(out)) {
-                fos.write(content.getBytes(StandardCharsets.UTF_8));
+                fos.write(bytes);
             }
             Uri uri = FileProvider.getUriForFile(
                 getContext(),
@@ -730,6 +756,70 @@ public class TodoNativePlugin extends Plugin {
         } catch (Exception e) {
             call.reject("No browser found to open link");
         }
+    }
+
+    @PluginMethod
+    public void ensureAlarmChannels(PluginCall call) {
+        AlarmScheduler.ensureChannels(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void syncRingingAlarms(PluginCall call) {
+        try {
+            JSONArray alarms = call.getArray("alarms");
+            AlarmScheduler.replaceAll(getContext(), alarms != null ? alarms : new JSONArray());
+            JSObject ret = new JSObject();
+            ret.put("count", AlarmStore.list(getContext()).length());
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage() != null ? e.getMessage() : "Could not schedule alarms");
+        }
+    }
+
+    @PluginMethod
+    public void testRingingAlarm(PluginCall call) {
+        int delaySec = call.getInt("delaySec", 5);
+        long at = System.currentTimeMillis() + Math.max(2, delaySec) * 1000L;
+        try {
+            AlarmScheduler.ensureChannels(getContext());
+            org.json.JSONObject obj = new org.json.JSONObject();
+            obj.put("key", "test:alarm");
+            obj.put("title", "TODO test alarm");
+            obj.put("body", "Ringing alarm works like your built-in phone alarm.");
+            obj.put("kind", "t");
+            obj.put("itemId", "");
+            obj.put("at", at);
+            AlarmScheduler.schedule(getContext(), obj);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage() != null ? e.getMessage() : "Could not schedule test alarm");
+        }
+    }
+
+    @PluginMethod
+    public void stopRingingAlarm(PluginCall call) {
+        AlarmReceiver.stopAlarm(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void takePendingAlarmActions(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("items", AlarmStore.takeActions(getContext()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void takePendingOpenNote(PluginCall call) {
+        String id;
+        synchronized (LOCK) {
+            id = pendingNoteId;
+            pendingNoteId = null;
+        }
+        JSObject ret = new JSObject();
+        ret.put("noteId", id != null ? id : "");
+        call.resolve(ret);
     }
 
     @PluginMethod

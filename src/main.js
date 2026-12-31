@@ -4,6 +4,7 @@ import { getServerUrl, setServerUrl } from "./api.js";
 import { askGemini, extractFromUrl, extractFromFile, extractScheduleFromFile, testKey, DEFAULT_MODEL } from "./ai.js";
 import { bytesToBase64, decodeUtf8, detectQrUrlFromImage, extractPdfFallbackText, isIcsFile, isSpreadsheetFile, isTextLikeFile, isXlsxFile, normalizeAiMeta, normalizeScheduleResult, parseDelimitedRows, parseIcsEvents, parseScheduleRows, parseXlsxRows, prepareImageForUpload, readPendingShare } from "./share.js";
 import { syncGoogleCalendar, formatGcalError } from "./gcal.js";
+import { dataUrlToBase64, docExtBadge, formatBytes, getBlob, getCachedUrl, hydrateDom, MAX_FILE_BYTES, packNoteAttData, prepareAttachment, saveDoodleDataUrl, unpackNoteAttData } from "./note-media.js";
 import * as nat from "./native.js";
 
 const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -123,8 +124,39 @@ function scheduleGcalPush() {
   gcalTimer = setTimeout(() => { runGcalSync({ pull: false }).catch(() => {}); }, 600);
 }
 
-const aiCfg = () => { try { return Object.assign({ key: "", model: DEFAULT_MODEL }, JSON.parse(localStorage.getItem("sk_ai") || "{}")); } catch (e) { return { key: "", model: DEFAULT_MODEL }; } };
-const aiSave = c => localStorage.setItem("sk_ai", JSON.stringify(c));
+const readLocalAi = () => { try { const p = JSON.parse(localStorage.getItem("sk_ai") || "{}"); return { key: String((p && p.key) || "").trim(), model: String((p && p.model) || DEFAULT_MODEL).trim() || DEFAULT_MODEL }; } catch (e) { return { key: "", model: DEFAULT_MODEL }; } };
+const writeLocalAi = c => { try { localStorage.setItem("sk_ai", JSON.stringify({ key: String((c && c.key) || "").trim(), model: String((c && c.model) || DEFAULT_MODEL).trim() || DEFAULT_MODEL })); } catch {} };
+const aiCfg = () => {
+  const sAi = W.S && W.S.set && W.S.set.ai;
+  if (sAi && typeof sAi === "object") {
+    const k = String(sAi.key || "").trim();
+    const m = String(sAi.model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
+    if (k || user) return { key: k, model: m };
+  }
+  return readLocalAi();
+};
+const aiSave = (c, persistSync = true) => {
+  const clean = { key: String((c && c.key) || "").trim(), model: String((c && c.model) || DEFAULT_MODEL).trim() || DEFAULT_MODEL };
+  writeLocalAi(clean);
+  if (user && user.uid) { try { localStorage.setItem("sk_ai_migrated:" + user.uid, "1"); } catch {} }
+  if (W.S && W.S.set) {
+    W.S.set.ai = clean;
+    if (persistSync && W.save) W.save();
+    else if (W.persistLocal) W.persistLocal();
+  }
+};
+function syncAiDomFromState() {
+  if (!W.S || !W.S.set || !W.S.set.ai) return;
+  const c = { key: String(W.S.set.ai.key || "").trim(), model: String(W.S.set.ai.model || DEFAULT_MODEL).trim() || DEFAULT_MODEL };
+  writeLocalAi(c);
+  if (typeof document === "undefined") return;
+  const ae = document.activeElement;
+  const kEl = document.querySelector('[data-ai="key"]');
+  if (kEl && ae !== kEl && kEl.value !== c.key) kEl.value = c.key;
+  const mEl = document.querySelector('[data-ai="model"]');
+  if (mEl && ae !== mEl && mEl.value !== c.model) mEl.value = c.model;
+  if ($("sch_kbox")) $("sch_kbox").innerHTML = scheduleKeyBlockHtml();
+}
 
 let hasShareQuery = false;
 try {
@@ -383,20 +415,50 @@ function scheduleSharedPush() {
 }
 
 /* ---------------- sync lifecycle ---------------- */
+function wrapMediaAdapter(base) {
+  return {
+    async fetchAll(col) {
+      const docs = await base.fetchAll(col);
+      if (col !== "notes" || !Array.isArray(docs)) return docs;
+      return Promise.all(docs.map(async d => (d && d.data ? Object.assign({}, d, { data: await unpackNoteAttData(d.data) }) : d)));
+    },
+    listen(col, cb, err) {
+      if (col !== "notes") return base.listen(col, cb, err);
+      return base.listen(col, changes => {
+        if (!Array.isArray(changes) || !changes.length) { cb(changes); return; }
+        Promise.all(changes.map(async ch => (ch && ch.data ? Object.assign({}, ch, { data: await unpackNoteAttData(ch.data) }) : ch)))
+          .then(clean => cb(clean))
+          .catch(() => cb(changes));
+      }, err);
+    },
+    async set(col, id, data) {
+      if (col === "notes" && data) {
+        const packed = await packNoteAttData(data);
+        return base.set(col, id, packed);
+      }
+      return base.set(col, id, data);
+    }
+  };
+}
 function makeSync(uid) {
   return createSync({
     getS: () => W.S, persist: () => W.persistLocal(), normalize: () => W.ens(),
     changed: () => {
       if (W.cur) { const n = W.getN(W.cur.id); if (n) W.cur = n; }
       W.applySet && W.applySet();
+      syncAiDomFromState();
       nat.scheduleSoon();
       W.render();
+      if (W.cur && $("natts") && W.noteAttsHtml) {
+        $("natts").innerHTML = W.noteAttsHtml(W.cur);
+        hydrateDom($("natts"));
+      }
       if (W.dc && W.getC && W.getC(W.dc) && W.drawComp) {
         const ae = typeof document !== "undefined" ? document.activeElement : null;
         if (!ae || !ae.closest || !ae.closest("#cd")) W.drawComp();
       }
     },
-    adapter: fb.adapter(uid), online: () => navigator.onLine,
+    adapter: wrapMediaAdapter(fb.adapter(uid)), online: () => navigator.onLine,
     status: (s, i) => { syncState = s; pendingN = (i && i.pending) || 0; syncErr = (i && i.error) || ""; chrome(); },
     storage: { get: k => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v) },
     retryLater: fn => {
@@ -406,8 +468,14 @@ function makeSync(uid) {
     }
   });
 }
-function wipeLocal() {
-  const set = W.S.set; W.S = { tasks: [], comps: [], goals: [], notes: [], chat: [], stats: {}, focus: {}, set }; W.ens(); W.persistLocal(); nat.scheduleSoon(); W.render(1);
+function wipeLocal(clearAi = false) {
+  const set = Object.assign({}, (W.S && W.S.set) || {});
+  if (clearAi) {
+    set.ai = { key: "", model: DEFAULT_MODEL };
+    try { localStorage.removeItem("sk_ai"); } catch {}
+  }
+  W.S = { tasks: [], comps: [], goals: [], notes: [], chat: [], stats: {}, focus: {}, mu: 0, set };
+  W.ens(); W.persistLocal(); nat.scheduleSoon(); W.render(1);
 }
 async function maybeConsumeGcalToken(u) {
   if (!fb.consumeGoogleToken) return;
@@ -427,7 +495,8 @@ async function begin(u) {
   const seq = ++beginSeq;
   startingUid = u.uid;
   const prev = localStorage.getItem("sk_uid");
-  if (prev && prev !== u.uid) { localStorage.removeItem("sk_known:" + prev); wipeLocal(); }
+  const switchedAccount = !!(prev && prev !== u.uid);
+  if (switchedAccount) { localStorage.removeItem("sk_known:" + prev); wipeLocal(true); }
   localStorage.setItem("sk_uid", u.uid); localStorage.setItem("sk_mode", ""); mode = "";
   if (sync) sync.stop();
   const s = makeSync(u.uid);
@@ -440,6 +509,18 @@ async function begin(u) {
   }
   activeUid = u.uid;
   startingUid = "";
+  // One-time migration: carry an existing device-only Gemini key up to the account if cloud has none yet.
+  if (!switchedAccount) {
+    const migKey = "sk_ai_migrated:" + u.uid;
+    const localAi = readLocalAi();
+    const cloudKey = String((W.S && W.S.set && W.S.set.ai && W.S.set.ai.key) || "").trim();
+    if (!cloudKey && localAi.key && !localStorage.getItem(migKey)) {
+      aiSave(localAi, true);
+    } else if (cloudKey) {
+      try { localStorage.setItem(migKey, "1"); } catch {}
+      syncAiDomFromState();
+    }
+  }
   await startSharedSync();
   if (seq !== beginSeq || !user || user.uid !== u.uid) return;
   await maybeConsumeGcalToken(u);
@@ -612,7 +693,7 @@ A.signoutok = async () => {
   if (sync) await Promise.race([sync.flush(), sleep(6000)]);
   try { await Promise.race([fb.settle(), sleep(6000)]); } catch (e) {}
   if (sync) { sync.forget(); sync.stop(); sync = null; W.SKH.sync = null; }
-  localStorage.removeItem("sk_uid"); wipeLocal();
+  localStorage.removeItem("sk_uid"); wipeLocal(true);
   if (nat.isNative) await nat.googleSignOut();
   try { await fb.signOut(); } catch (e) {}
 };
@@ -877,7 +958,7 @@ A.delaccok = async () => {
     if (sync) { sync.forget(); sync.stop(); sync = null; W.SKH.sync = null; }
     await fb.deleteAccount();
     localStorage.removeItem("sk_uid");
-    wipeLocal();
+    wipeLocal(true);
     W.toast("Account deleted");
   } catch (e) { W.toast(authMessage(e)); }
 };
@@ -1179,7 +1260,7 @@ function scheduleKeyBlockHtml() {
   }
   return '<div class="sg" style="margin-bottom:10px">' +
     '<b>Excel (.xlsx), CSV, TSV &amp; pasted tables work instantly with no key.</b><br>' +
-    'To scan handwritten notes or Excel screenshots, add a free Gemini API key once (stored on this device only):' +
+    'To scan handwritten notes or Excel screenshots, add a free Gemini API key once (syncs across your signed-in devices):' +
     '<div class="row" style="margin-top:8px"><input id="sch_key" type="password" placeholder="AIza…" autocomplete="off"><button type="button" class="btn s" data-a="schkeysave">Save</button></div>' +
   '</div>';
 }
@@ -1297,6 +1378,7 @@ function openScheduleReviewSheet(opts) {
     tasks,
     previews: Array.isArray(opts.previews) ? opts.previews : [],
     notif: true,
+    alarm: false,
     defTime,
     lead: 10
   };
@@ -1343,6 +1425,7 @@ function renderScheduleReviewSheet(initial) {
     prevHtml +
     '<div class="gn2" style="margin:6px 0 8px;padding:10px 12px">' +
       '<label class="sw" style="margin:0"><input id="sch_notif" type="checkbox"' + (st.notif ? " checked" : "") + '> Notify me for scheduled tasks</label>' +
+      '<label class="sw" style="margin:4px 0 0"><input id="sch_alarm" type="checkbox"' + (st.alarm ? " checked" : "") + '> Ring like alarm (off = silent notification)</label>' +
       notifHint +
       '<div class="grid2" style="margin-top:8px">' +
         '<div class="fld" style="margin:0"><label for="sch_def_tm">Untimed alert at</label><input id="sch_def_tm" type="time" value="' + W.esc(st.defTime) + '"></div>' +
@@ -1424,6 +1507,7 @@ A.schsave = () => {
       notes: String(it.notes || "").trim(),
       rem: st.notif ? 1 : 0,
       remAt,
+      alarm: st.notif && st.alarm ? 1 : 0,
       nf: st.notif && remAt > now - 30000 ? 0 : 1
     });
   });
@@ -1692,8 +1776,8 @@ function remHtml() {
   }
   const r = nat.rem, on = r.perm === "granted";
   return '<div class="gn2"><div class="row sp"><span>Notifications</span><b>' + (on ? "allowed" : r.perm === "denied" ? "blocked" : "not allowed yet") + '</b></div>' +
-    (on ? '<div class="row sp" style="margin-top:6px"><span>Exact alarms</span><b>' + (r.exact === "granted" ? "on" : "off") + '</b></div><div class="mu" style="margin-top:6px">' + r.count + ' reminder' + (r.count == 1 ? "" : "s") + ' scheduled offline for the next 30 days (with Done &amp; +5m Snooze actions).</div>' : "") +
-    '<div class="row" style="margin-top:10px;flex-wrap:wrap">' + (on ? "" : '<button class="btn" data-a="remperm">Allow notifications</button>') + (on && r.exact !== "granted" ? '<button class="btn s" data-a="remexact">Allow exact alarms</button>' : "") + (on ? '<button class="btn s" data-a="remtest">Send a test</button>' : "") + '</div>' +
+    (on ? '<div class="row sp" style="margin-top:6px"><span>Exact alarms</span><b>' + (r.exact === "granted" ? "on" : "off") + '</b></div><div class="mu" style="margin-top:6px">' + r.count + ' reminder' + (r.count == 1 ? "" : "s") + ' scheduled offline for the next 30 days. Tasks &amp; notes notify silently by default; Remind Me rings like an alarm (toggleable per item).</div>' : "") +
+    '<div class="row" style="margin-top:10px;flex-wrap:wrap">' + (on ? "" : '<button class="btn" data-a="remperm">Allow notifications</button>') + (on && r.exact !== "granted" ? '<button class="btn s" data-a="remexact">Allow exact alarms</button>' : "") + (on ? '<button class="btn s" data-a="remtest">Test silent</button><button class="btn s" data-a="almtest">Test alarm (5s)</button>' : "") + '</div>' +
     '<label class="sw" style="margin-top:10px"><input type="checkbox" data-a="calsync"' + (nat.calEnabled() ? " checked" : "") + '> Sync dates to my phone Calendar app</label>' +
     '<div class="mu" style="margin-top:2px">Works offline using Android’s built-in Calendar (Google / Samsung Calendar) with 1-day &amp; 1-hour alerts — no OAuth needed.</div></div>';
 }
@@ -1867,12 +1951,13 @@ A.gcalin = (i, b) => {
 function aiHtml() {
   const c = aiCfg();
   const srvNote = serverAiReady() ? '<div class="chip g" style="margin-bottom:8px">Server AI enabled (no personal key needed)</div>' : "";
-  return '<div class="gn2">' + srvNote + '<div class="mu" style="margin-bottom:8px">Add a free Gemini API key from Google AI Studio to make the assistant understand anything you type and read links you paste. The key stays on this device. Your messages go to Google. I always ask before changing anything.</div>' +
+  return '<div class="gn2">' + srvNote + '<div class="mu" style="margin-bottom:8px">Add a free Gemini API key from Google AI Studio to make the assistant understand anything you type and read links you paste. It syncs across your signed-in devices (private to your account). Your messages go to Google. I always ask before changing anything.</div>' +
     '<div class="fld"><label>Gemini API key</label><input type="password" data-ai="key" value="' + W.esc(c.key) + '" placeholder="AIza…" autocomplete="off"></div><div class="fld"><label>Model</label><input data-ai="model" value="' + W.esc(c.model) + '"></div><button class="btn s" data-a="aitest">Test connection</button></div>';
 }
 A.remperm = async () => { await nat.requestPerm(); await nat.refreshRem(); nat.scheduleSoon(); W.render(); };
 A.remexact = async () => { await nat.openExact(); };
-A.remtest = async () => { try { await nat.testNotification(); W.toast("Test reminder in 10 seconds. You can close the app."); } catch (e) { W.toast("Couldn’t schedule the test"); } };
+A.remtest = async () => { try { await nat.testNotification(); W.toast("Silent test notification in 5 seconds."); } catch (e) { W.toast("Couldn’t schedule the test"); } };
+A.almtest = async () => { try { await nat.testRingingAlarm(); W.toast("Ringing test alarm in 5 seconds. Lock your phone to test!"); } catch (e) { W.toast("Couldn’t schedule the test alarm"); } };
 A.calsync = async (i, b) => { try { await nat.setCalEnabled(b.checked); W.toast(b.checked ? "Calendar sync on" : "Calendar sync off"); } catch (e) { b.checked = false; W.toast(e.message); } };
 
 function syncThemeBars(pref) {
@@ -1911,11 +1996,417 @@ function handleInviteUrl(rawUrl) {
   else if (authReady) showGate();
 }
 
+/* ---------------- Notes: attachments & free-hand doodle ---------------- */
+function refreshOpenNoteAtts() {
+  if (!W.cur) return;
+  const el = $("natts");
+  if (el && W.noteAttsHtml) {
+    el.innerHTML = W.noteAttsHtml(W.cur);
+    hydrateDom(el);
+  }
+  if (W.tab === "notes") W.render();
+}
+
+function findAttInNote(note, id) {
+  return note && Array.isArray(note.atts) ? note.atts.find(a => a && a.id === id) : null;
+}
+
+async function addFilesToCurrentNote(fileList) {
+  if (!W.cur) return;
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+  if (!Array.isArray(W.cur.atts)) W.cur.atts = [];
+  let added = 0, localOnly = 0;
+  for (const f of files.slice(0, 8)) {
+    try {
+      const meta = await prepareAttachment(f, W.cur.atts);
+      W.cur.atts.push(meta);
+      added++;
+      if (!meta.sync) localOnly++;
+    } catch (e) {
+      W.toast((e && e.message) || "Couldn’t attach file");
+    }
+  }
+  if (!added) return;
+  W.noteDraftId = "";
+  W.cur.upd = Date.now();
+  if (W.noteSave) W.noteSave(); else W.save();
+  refreshOpenNoteAtts();
+  const noteSuffix = localOnly ? ` (${localOnly} large — kept on this device)` : "";
+  W.toast(`Attached ${added} file${added === 1 ? "" : "s"}${noteSuffix}`);
+}
+
+function ensureNoteOpenForQuickAction() {
+  if (W.cur) return W.cur;
+  const n = W.mkNote("", "", true);
+  W.openNote(n.id);
+  const sh = $("sh");
+  if (sh) { sh.className = ""; sh.innerHTML = ""; }
+  return W.cur;
+}
+
+A.nattimg = () => {
+  if (!W.cur) ensureNoteOpenForQuickAction();
+  const el = $("n_file_img");
+  if (el) { el.value = ""; el.click(); }
+};
+A.nattdoc = () => {
+  if (!W.cur) ensureNoteOpenForQuickAction();
+  const el = $("n_file_doc");
+  if (el) { el.value = ""; el.click(); }
+};
+A.nnewimg = () => { ensureNoteOpenForQuickAction(); const el = $("n_file_img"); if (el) { el.value = ""; el.click(); } };
+A.nnewdoc = () => { ensureNoteOpenForQuickAction(); const el = $("n_file_doc"); if (el) { el.value = ""; el.click(); } };
+A.nnewdoodle = () => { ensureNoteOpenForQuickAction(); A.ndoodle(); };
+
+async function downloadOrShareAtt(att, url) {
+  if (!att || !url) { W.toast("File isn’t available on this device."); return; }
+  if (nat.isNative && nat.shareFile) {
+    try {
+      await nat.shareFile(att.name || "attachment", dataUrlToBase64(url), att.mime || "application/octet-stream", true);
+      W.toast("Choose where to open or save");
+      return;
+    } catch (e) {
+      W.toast((e && e.message) || "Couldn’t open file");
+      return;
+    }
+  }
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = att.name || "attachment";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    W.toast("Downloaded " + (att.name || "file"));
+  } catch {
+    W.toast("Couldn’t download here");
+  }
+}
+
+A.nattopen = async i => {
+  if (!W.cur) return;
+  const att = findAttInNote(W.cur, i);
+  if (!att) return;
+  const url = await getBlob(att.id);
+  if (!url) {
+    W.toast(att.sync ? "Still syncing this file — try again shortly" : "This file is stored on the device where it was added.");
+    return;
+  }
+  if (att.kind === "img" || att.kind === "doodle") {
+    W.sheet(
+      '<div class="natt-view">' +
+        '<div class="lb" style="margin-bottom:6px">' + (att.kind === "doodle" ? "Doodle" : "Image") + ' · ' + W.esc(formatBytes(att.size)) + (att.sync ? " · synced" : " · this device only") + '</div>' +
+        '<img src="' + W.esc(url) + '" alt="' + W.esc(att.name) + '">' +
+        '<div class="mu" style="margin:8px 0 12px;overflow-wrap:anywhere">' + W.esc(att.name) + '</div>' +
+        '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+          '<button type="button" class="btn s f1" data-a="nattdl" data-i="' + W.esc(att.id) + '">' + (nat.isNative ? "Open / Share" : "Download") + '</button>' +
+          (att.kind === "doodle" ? '<button type="button" class="btn s f1" data-a="nattedit" data-i="' + W.esc(att.id) + '">Edit doodle</button>' : "") +
+          '<button type="button" class="btn s" data-a="nattdel" data-i="' + W.esc(att.id) + '">Remove</button>' +
+        '</div>' +
+      '</div>'
+    );
+    return;
+  }
+  W.sheet(
+    '<div style="text-align:center">' +
+      '<div class="n-doc-b" style="display:inline-block;font-size:14px;padding:8px 12px;margin-bottom:10px">' + W.esc(docExtBadge(att.name, att.mime)) + '</div>' +
+      '<h2 style="font-size:20px;overflow-wrap:anywhere">' + W.esc(att.name) + '</h2>' +
+      '<div class="mu" style="margin:6px 0 14px">' + W.esc(formatBytes(att.size)) + (att.sync ? " · synced across devices" : " · kept on this device only (over 350 KB)") + '</div>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+        '<button type="button" class="btn f1" data-a="nattdl" data-i="' + W.esc(att.id) + '">' + (nat.isNative ? "Open / Share" : "Download file") + '</button>' +
+        '<button type="button" class="btn s" data-a="nattdel" data-i="' + W.esc(att.id) + '">Remove</button>' +
+      '</div>' +
+    '</div>'
+  );
+};
+
+A.nattdl = async i => {
+  if (!W.cur) return;
+  const att = findAttInNote(W.cur, i);
+  if (!att) return;
+  const url = await getBlob(att.id);
+  await downloadOrShareAtt(att, url);
+};
+
+A.nattdel = i => {
+  if (!W.cur || !Array.isArray(W.cur.atts)) return;
+  const att = findAttInNote(W.cur, i);
+  if (!att) return;
+  W.snap();
+  W.cur.atts = W.cur.atts.filter(a => a.id !== i);
+  W.cur.upd = Date.now();
+  if (W.noteSave) W.noteSave(); else W.save();
+  if (W.sheetOpen && W.sheetOpen()) W.close();
+  refreshOpenNoteAtts();
+  W.toast("Attachment removed", 1);
+};
+
+/* Free-hand doodle pad */
+const DDL_COLORS = ["#1F2A22", "#E0502F", "#E9B93B", "#4E6B4D", "#2E7D77", "#2C5AA0", "#7A3E65", "#7A5236"];
+const DDL_SIZES = [2, 5, 10, 18];
+let ddl = null;
+
+function drawDoodleBg() {
+  if (!ddl || !ddl.bgCanvas) return;
+  const cv = ddl.bgCanvas, ctx = cv.getContext("2d"), w = cv.width, h = cv.height, dpr = ddl.dpr;
+  ctx.fillStyle = "#FBF9F0";
+  ctx.fillRect(0, 0, w, h);
+  if (ddl.bg === "lines") {
+    ctx.strokeStyle = "rgba(31,42,34,0.14)";
+    ctx.lineWidth = Math.max(1, dpr);
+    const step = 30 * dpr;
+    ctx.beginPath();
+    for (let y = step; y < h; y += step) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
+    ctx.stroke();
+  } else if (ddl.bg === "grid") {
+    ctx.strokeStyle = "rgba(31,42,34,0.11)";
+    ctx.lineWidth = Math.max(1, dpr);
+    const step = 24 * dpr;
+    ctx.beginPath();
+    for (let x = step; x < w; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, h); }
+    for (let y = step; y < h; y += step) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
+    ctx.stroke();
+  }
+}
+
+function updateDoodleUi() {
+  if (!ddl) return;
+  const uBtn = $("ddl_undo"), rBtn = $("ddl_redo");
+  if (uBtn) uBtn.disabled = ddl.undo.length <= 1;
+  if (rBtn) rBtn.disabled = ddl.redo.length === 0;
+  document.querySelectorAll('#ddl [data-a="ddltool"]').forEach(b => b.classList.toggle("on", b.dataset.i === ddl.tool));
+  document.querySelectorAll('#ddl [data-a="ddlclr"]').forEach(b => b.classList.toggle("on", ddl.tool === "pen" && b.dataset.i === ddl.color));
+  document.querySelectorAll('#ddl [data-a="ddlsz"]').forEach(b => b.classList.toggle("on", Number(b.dataset.i) === ddl.size));
+  document.querySelectorAll('#ddl [data-a="ddlbg"]').forEach(b => b.classList.toggle("on", b.dataset.i === ddl.bg));
+  const szr = $("ddl_szr"); if (szr && Number(szr.value) !== ddl.size) szr.value = String(ddl.size);
+  const szl = $("ddl_szl"); if (szl) szl.textContent = ddl.size + "px";
+  const dot = $("ddl_dot");
+  if (dot) {
+    const px = Math.max(3, Math.min(22, ddl.size));
+    dot.style.width = px + "px";
+    dot.style.height = px + "px";
+    dot.style.background = ddl.tool === "eraser" ? "#FBF9F0" : ddl.color;
+    dot.style.border = ddl.tool === "eraser" ? "1.5px solid #1F2A22" : "none";
+  }
+}
+
+function pushDoodleUndo() {
+  if (!ddl || !ddl.fgCanvas) return;
+  const ctx = ddl.fgCanvas.getContext("2d");
+  try {
+    const snap = ctx.getImageData(0, 0, ddl.fgCanvas.width, ddl.fgCanvas.height);
+    ddl.undo.push(snap);
+    if (ddl.undo.length > 25) ddl.undo.shift();
+    ddl.redo = [];
+    updateDoodleUi();
+  } catch {}
+}
+
+function closeDoodlePad() {
+  const el = $("ddl");
+  if (el) { el.className = ""; el.innerHTML = ""; }
+  ddl = null;
+}
+
+function openDoodlePad({ replaceId = "", baseDataUrl = "" } = {}) {
+  const el = $("ddl");
+  if (!el) return;
+  el.innerHTML =
+    '<div class="row sp" style="gap:6px;flex-wrap:wrap">' +
+      '<button type="button" class="ib" data-a="ddlclose">Cancel</button>' +
+      '<b style="font:400 22px/1 var(--serif)">Doodle</b>' +
+      '<div class="row" style="gap:4px">' +
+        '<button type="button" class="ib" id="ddl_undo" data-a="ddlundo" disabled>Undo</button>' +
+        '<button type="button" class="ib" id="ddl_redo" data-a="ddlredo" disabled>Redo</button>' +
+        '<button type="button" class="ib" data-a="ddlclear">Clear</button>' +
+        '<button type="button" class="btn" style="padding:7px 14px" data-a="ddlsave">Save</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="ddl-stage" id="ddl_stage">' +
+      '<canvas id="ddl_bg"></canvas>' +
+      '<canvas id="ddl_fg"></canvas>' +
+    '</div>' +
+    '<div class="ddl-tools">' +
+      '<div class="ddl-row" style="justify-content:space-between">' +
+        '<div class="row" style="gap:5px">' +
+          '<button type="button" class="fl on" data-a="ddltool" data-i="pen">Pen</button>' +
+          '<button type="button" class="fl" data-a="ddltool" data-i="eraser">Eraser</button>' +
+        '</div>' +
+        '<div class="row" style="gap:4px">' +
+          '<button type="button" class="fl on" data-a="ddlbg" data-i="plain">Plain</button>' +
+          '<button type="button" class="fl" data-a="ddlbg" data-i="lines">Lines</button>' +
+          '<button type="button" class="fl" data-a="ddlbg" data-i="grid">Grid</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="ddl-row">' +
+        DDL_COLORS.map((c, idx) => '<button type="button" class="ddl-c' + (idx === 0 ? " on" : "") + '" data-a="ddlclr" data-i="' + c + '" style="background:' + c + '" aria-label="Color ' + c + '"></button>').join("") +
+        '<input id="ddl_cpk" type="color" class="ddl-cpk" value="#1F2A22" aria-label="Custom color">' +
+      '</div>' +
+      '<div class="ddl-row">' +
+        '<div class="ddl-prev"><i id="ddl_dot"></i></div>' +
+        DDL_SIZES.map(sz => '<button type="button" class="ddl-sz' + (sz === 5 ? " on" : "") + '" data-a="ddlsz" data-i="' + sz + '" aria-label="Size ' + sz + 'px"><i style="width:' + Math.max(4, Math.min(18, sz)) + 'px;height:' + Math.max(4, Math.min(18, sz)) + 'px"></i></button>').join("") +
+        '<input id="ddl_szr" type="range" min="1" max="32" value="5" class="f1" style="padding:0;border:0;background:none;box-shadow:none;accent-color:var(--vm)">' +
+        '<span id="ddl_szl" class="lb" style="min-width:30px;text-align:right">5px</span>' +
+      '</div>' +
+    '</div>';
+  el.className = "o";
+
+  const stage = $("ddl_stage"), bgCanvas = $("ddl_bg"), fgCanvas = $("ddl_fg");
+  const rect = stage.getBoundingClientRect();
+  const dpr = Math.min((typeof window !== "undefined" && window.devicePixelRatio) || 1, 2);
+  const w = Math.max(200, Math.round((rect.width || 340) * dpr));
+  const h = Math.max(200, Math.round((rect.height || 360) * dpr));
+  bgCanvas.width = w; bgCanvas.height = h;
+  fgCanvas.width = w; fgCanvas.height = h;
+
+  ddl = {
+    bgCanvas, fgCanvas, dpr,
+    color: "#1F2A22", size: 5, tool: "pen", bg: "plain",
+    drawing: false, dirty: false, lastX: 0, lastY: 0, midX: 0, midY: 0,
+    undo: [], redo: [], replaceId
+  };
+  drawDoodleBg();
+  const fctx = fgCanvas.getContext("2d");
+  fctx.lineCap = "round"; fctx.lineJoin = "round";
+
+  const finishInit = () => {
+    pushDoodleUndo();
+    updateDoodleUi();
+  };
+  if (baseDataUrl && typeof Image === "function") {
+    const img = new Image();
+    img.onload = () => {
+      const sc = Math.min(w / (img.width || 1), h / (img.height || 1));
+      const dw = img.width * sc, dh = img.height * sc;
+      fctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+      ddl.dirty = true;
+      finishInit();
+    };
+    img.onerror = finishInit;
+    img.src = baseDataUrl;
+  } else {
+    finishInit();
+  }
+
+  const pt = e => {
+    const r = fgCanvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * (fgCanvas.width / (r.width || 1)), y: (e.clientY - r.top) * (fgCanvas.height / (r.height || 1)) };
+  };
+  const onDown = e => {
+    if (!ddl) return;
+    e.preventDefault();
+    try { fgCanvas.setPointerCapture(e.pointerId); } catch {}
+    const p = pt(e);
+    ddl.drawing = true;
+    ddl.dirty = true;
+    ddl.lastX = p.x; ddl.lastY = p.y; ddl.midX = p.x; ddl.midY = p.y;
+    fctx.globalCompositeOperation = ddl.tool === "eraser" ? "destination-out" : "source-over";
+    fctx.strokeStyle = ddl.tool === "eraser" ? "rgba(0,0,0,1)" : ddl.color;
+    fctx.fillStyle = fctx.strokeStyle;
+    const lw = Math.max(1.5, ddl.size * ddl.dpr * (ddl.tool === "eraser" ? 2.2 : 1));
+    fctx.lineWidth = lw;
+    fctx.beginPath();
+    fctx.arc(p.x, p.y, lw / 2, 0, Math.PI * 2);
+    fctx.fill();
+  };
+  const onMove = e => {
+    if (!ddl || !ddl.drawing) return;
+    e.preventDefault();
+    const p = pt(e);
+    const nx = (ddl.lastX + p.x) / 2, ny = (ddl.lastY + p.y) / 2;
+    fctx.beginPath();
+    fctx.moveTo(ddl.midX, ddl.midY);
+    fctx.quadraticCurveTo(ddl.lastX, ddl.lastY, nx, ny);
+    fctx.stroke();
+    ddl.lastX = p.x; ddl.lastY = p.y; ddl.midX = nx; ddl.midY = ny;
+  };
+  const onUp = () => {
+    if (!ddl || !ddl.drawing) return;
+    ddl.drawing = false;
+    pushDoodleUndo();
+  };
+  fgCanvas.addEventListener("pointerdown", onDown);
+  fgCanvas.addEventListener("pointermove", onMove);
+  fgCanvas.addEventListener("pointerup", onUp);
+  fgCanvas.addEventListener("pointercancel", onUp);
+}
+
+A.ndoodle = () => {
+  if (!W.cur) ensureNoteOpenForQuickAction();
+  openDoodlePad();
+};
+A.nattedit = async i => {
+  if (!W.cur) return;
+  const att = findAttInNote(W.cur, i);
+  if (!att) return;
+  const url = await getBlob(att.id);
+  if (W.sheetOpen && W.sheetOpen()) W.close();
+  openDoodlePad({ replaceId: att.id, baseDataUrl: url || "" });
+};
+A.ddlclose = () => closeDoodlePad();
+A.ddltool = i => { if (!ddl) return; ddl.tool = i === "eraser" ? "eraser" : "pen"; updateDoodleUi(); };
+A.ddlclr = i => { if (!ddl || !i) return; ddl.color = i; ddl.tool = "pen"; if ($("ddl_cpk")) $("ddl_cpk").value = i; updateDoodleUi(); };
+A.ddlsz = i => { if (!ddl) return; ddl.size = Math.max(1, Math.min(32, parseInt(i, 10) || 5)); updateDoodleUi(); };
+A.ddlbg = i => { if (!ddl) return; ddl.bg = i === "lines" || i === "grid" ? i : "plain"; drawDoodleBg(); updateDoodleUi(); };
+A.ddlundo = () => {
+  if (!ddl || ddl.undo.length <= 1) return;
+  const curSnap = ddl.undo.pop();
+  ddl.redo.push(curSnap);
+  ddl.fgCanvas.getContext("2d").putImageData(ddl.undo[ddl.undo.length - 1], 0, 0);
+  updateDoodleUi();
+};
+A.ddlredo = () => {
+  if (!ddl || !ddl.redo.length) return;
+  const nx = ddl.redo.pop();
+  ddl.undo.push(nx);
+  ddl.fgCanvas.getContext("2d").putImageData(nx, 0, 0);
+  updateDoodleUi();
+};
+A.ddlclear = () => {
+  if (!ddl) return;
+  ddl.fgCanvas.getContext("2d").clearRect(0, 0, ddl.fgCanvas.width, ddl.fgCanvas.height);
+  ddl.dirty = false;
+  pushDoodleUndo();
+};
+A.ddlsave = async () => {
+  if (!ddl || !W.cur) { closeDoodlePad(); return; }
+  if (!ddl.dirty && !ddl.replaceId) { W.toast("Draw something first"); return; }
+  try {
+    const w = ddl.fgCanvas.width, h = ddl.fgCanvas.height;
+    const scale = Math.min(1, 1280 / Math.max(w, h));
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(w * scale));
+    out.height = Math.max(1, Math.round(h * scale));
+    const octx = out.getContext("2d");
+    octx.drawImage(ddl.bgCanvas, 0, 0, out.width, out.height);
+    octx.drawImage(ddl.fgCanvas, 0, 0, out.width, out.height);
+    let dataUrl = out.toDataURL("image/png");
+    if (dataUrl.length > 460 * 1024) dataUrl = out.toDataURL("image/jpeg", 0.84);
+    const replaceId = ddl.replaceId;
+    if (!Array.isArray(W.cur.atts)) W.cur.atts = [];
+    const baseList = replaceId ? W.cur.atts.filter(a => a.id !== replaceId) : W.cur.atts;
+    const meta = await saveDoodleDataUrl(dataUrl, baseList);
+    W.cur.atts = replaceId ? baseList.concat(meta) : W.cur.atts.concat(meta);
+    W.noteDraftId = "";
+    W.cur.upd = Date.now();
+    if (W.noteSave) W.noteSave(); else W.save();
+    closeDoodlePad();
+    refreshOpenNoteAtts();
+    W.toast(replaceId ? "Doodle updated" : "Doodle added to note");
+  } catch (e) {
+    W.toast((e && e.message) || "Couldn’t save doodle");
+  }
+};
+
 /* ---------------- wiring ---------------- */
 W.SKH = {
   native: nat.isNative, sync: null, ai, aiReady, cards,
   invitesHtml, shareHtml,
   publicUrl: getPublicWebUrl,
+  hydrateAtts: root => hydrateDom(root),
+  attUrl: id => getCachedUrl(id),
+  closeNoteOverlays: () => { if (ddl) { closeDoodlePad(); return true; } return false; },
   bioAvailable: () => !!nat.bio.available,
   bioEnrolled: () => !!nat.bio.enrolled,
   bioLabel: () => nat.bio.label || "Fingerprint / Face",
@@ -1961,6 +2452,8 @@ W.SKH = {
 };
 document.addEventListener("input", e => {
   const t = e.target;
+  if (t.id === "ddl_cpk" && ddl) { ddl.color = t.value || "#1F2A22"; ddl.tool = "pen"; updateDoodleUi(); return; }
+  if (t.id === "ddl_szr" && ddl) { ddl.size = Math.max(1, Math.min(32, parseInt(t.value, 10) || 5)); updateDoodleUi(); return; }
   if (t.dataset && t.dataset.ai) { const c = aiCfg(); c[t.dataset.ai] = t.value.trim(); aiSave(c); return; }
   if (t.dataset && t.dataset.schf && scheduleReviewState) {
     const it = scheduleReviewState.tasks[+t.dataset.schidx];
@@ -1988,6 +2481,12 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", e => {
   const t = e.target;
+  if (t.id === "n_file_img" || t.id === "n_file_doc") {
+    if (t.files && t.files.length) addFilesToCurrentNote(t.files).catch(() => {});
+    t.value = "";
+    return;
+  }
+  if (t.id === "ddl_cpk" && ddl) { ddl.color = t.value || "#1F2A22"; ddl.tool = "pen"; updateDoodleUi(); return; }
   if (t.dataset && t.dataset.schf && scheduleReviewState) {
     const it = scheduleReviewState.tasks[+t.dataset.schidx];
     if (it) {
@@ -2000,6 +2499,7 @@ document.addEventListener("change", e => {
     return;
   }
   if (t.id === "sch_notif" && scheduleReviewState) { scheduleReviewState.notif = !!t.checked; updateScheduleReviewHeader(); return; }
+  if (t.id === "sch_alarm" && scheduleReviewState) { scheduleReviewState.alarm = !!t.checked; return; }
   if (t.id === "sch_def_tm" && scheduleReviewState) { scheduleReviewState.defTime = t.value || "09:00"; return; }
   if (t.id === "sch_lead" && scheduleReviewState) { scheduleReviewState.lead = parseInt(t.value, 10) || 0; return; }
   if (t.id === "cinv_sel") {
@@ -2037,10 +2537,18 @@ addEventListener("online", () => {
 addEventListener("offline", () => { if (sync) sync.setStatus(); });
 if (typeof document !== "undefined") {
   document.addEventListener("paste", e => {
-    const sh = $("sh");
-    if (!sh || !sh.classList.contains("o")) return;
     const files = e.clipboardData && e.clipboardData.files;
     if (!files || !files.length) return;
+    if (W.cur && $("ed") && $("ed").firstChild) {
+      const shOpen = $("sh") && $("sh").classList.contains("o");
+      if (!shOpen && !ddl) {
+        e.preventDefault();
+        addFilesToCurrentNote(files).catch(() => {});
+        return;
+      }
+    }
+    const sh = $("sh");
+    if (!sh || !sh.classList.contains("o")) return;
     if ($("sch_f")) {
       e.preventDefault();
       const extraText = ($("sch_tx") && $("sch_tx").value.trim()) || "";
@@ -2055,6 +2563,25 @@ if (typeof document !== "undefined") {
     if ($("imf")) {
       e.preventDefault();
       handleIncomingShare({ text: ($("imt") && $("imt").value.trim()) || "", files: [files[0]] });
+    }
+  });
+  document.addEventListener("dragover", e => {
+    if (W.cur && $("ed") && $("ed").firstChild && e.target.closest && e.target.closest("#ed")) {
+      e.preventDefault();
+      $("ed").firstChild.classList.add("dnd");
+    }
+  });
+  document.addEventListener("dragleave", e => {
+    if ($("ed") && $("ed").firstChild && (!e.relatedTarget || !e.relatedTarget.closest || !e.relatedTarget.closest("#ed"))) {
+      $("ed").firstChild.classList.remove("dnd");
+    }
+  });
+  document.addEventListener("drop", e => {
+    const edBox = $("ed") && $("ed").firstChild;
+    if (edBox) edBox.classList.remove("dnd");
+    if (W.cur && edBox && e.target.closest && e.target.closest("#ed") && e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      e.preventDefault();
+      addFilesToCurrentNote(e.dataTransfer.files).catch(() => {});
     }
   });
   document.addEventListener("visibilitychange", () => {

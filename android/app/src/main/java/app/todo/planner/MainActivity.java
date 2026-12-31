@@ -61,6 +61,12 @@ public class MainActivity extends BridgeActivity {
             intent.setAction(null);
             return;
         }
+        String noteId = intent.getStringExtra("todo_note_id");
+        if (noteId != null && !noteId.isEmpty()) {
+            TodoNativePlugin.dispatchOpenNote(noteId);
+            intent.removeExtra("todo_note_id");
+            return;
+        }
         String todoAction = intent.getStringExtra("todo_action");
         if (todoAction != null && !todoAction.isEmpty()) {
             TodoNativePlugin.dispatchShortcutAction(todoAction);
