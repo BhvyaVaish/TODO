@@ -1,6 +1,164 @@
-// Client-side opportunity clash logic, side-by-side comparison, and multi-competition smart scheduler.
+// Client-side opportunity clash logic, B.Tech technical filter, comparison, and multi-event smart scheduler.
 
 export const MILESTONE_TYPES = ["Registration", "Idea Submission", "Round", "Submission", "Event", "Result", "Other"];
+
+export const DISCOVER_CATEGORIES = [
+  ["all", "All"],
+  ["hackathon", "Hackathons"],
+  ["internship", "Internships"],
+  ["quiz", "Quizzes"],
+  ["competition", "Competitions"],
+  ["event", "Tech Events"]
+];
+
+const AMBASSADOR_RE = /\b(campus\s*ambassador|student\s*ambassador|brand\s*ambassador|campus\s*lead|campus\s*rep(?:resentative)?|evangelist\s*program|campus\s*partner|ambassador\s*program)\b/i;
+
+const HARD_NON_TECH_TITLE_RE = /\b(bizz[\s-]?quiz|business\s*quiz|biz\s*quiz|movie\s*night|fashion|dance|singing|music\s*fest|poetry|shayari|stand[\s-]?up\s*comedy|photography|videography|short\s*film|painting|sketching|rangoli|debate|model\s*united\s*nations|\bmun\b|essay\s*writing|story\s*writing|creative\s*writing|content\s*writ(?:er|ing)|copywrit(?:er|ing)|social\s*media\s*market|human\s*resources?|\bhr\b\s*intern|sales\s*intern|marketing\s*intern|finance\s*intern|accounting|telecall|business\s*development|\bbde\b|\bbda\b|corporate\s*meetup|consulting\s*conclave|startup\s*conclave|brand\s*challenge|marketing\s*challenge|ad[\s-]?mad|equity\s*research|stock\s*pitch|wealth\s*management)\b/i;
+
+const STRONG_TECH_RE = /\b(tech(?:nical|nology|nologies|fest|athon|sprint|talk|summit|conclave|showcase)?|software|coding|coder|code(?:athon|jam|chef|forces)?|program(?:ming|mer)|developer|\bdev\b|devfest|devrel|engineer(?:ing|s)?|b\.?\s?tech|computer\s*science|\bcse?\b|\bit\b\s*(?:intern|quiz|event|engineer|student|support|security)|dsa|data\s*structures?|algorithms?|competitive\s*program|full[\s-]?stack|front[\s-]?end|back[\s-]?end|\bsde\b|\bswe\b|web\s*dev(?:elopment)?|app\s*dev(?:elopment)?|mobile\s*dev|android|ios|swift|kotlin|flutter|react(?:js)?|next\.?js|vue|angular|node\.?js|express|django|flask|fastapi|python|java\b|javascript|typescript|c\+\+|golang|\brust\b|php|ruby|sql|nosql|postgres|mongodb|api\b|graphql|rest\s*api|open[\s-]?source|github|git\b|linux|unix|docker|kubernetes|\bk8s\b|cloud|aws|azure|gcp|devops|sre|mlops|ci\/cd|cyber(?:\s*security)?|infosec|pentest|ethical\s*hack|\bctf\b|network(?:ing)?|cryptograph|blockchain|web3|solidity|ethereum|smart\s*contract|quantum|\bai\b|artificial\s*intelligence|\bml\b|machine\s*learning|deep\s*learning|neural|\bllm\b|gen[\s-]?ai|generative\s*ai|\bnlp\b|computer\s*vision|rag\b|data\s*science|data\s*engineer|data\s*analyst|big\s*data|analytics|automation|playwright|selenium|testing|\bqa\b|system\s*design|distributed\s*systems|compiler|debug(?:ging)?|database|semiconductor|vlsi|fpga|verilog|vhdl|embedded|firmware|microcontroller|arduino|raspberry\s*pi|pcb|iot|internet\s*of\s*things|robotics?|robot|drone|autonomous|mechatronics?|electronics?|\bece\b|\beee\b|electrical|mechanical|civil\s*eng|aerospace|electric\s*vehicle|\bev\b\s*(?:tech|battery|vehicle|system)|cad\b|solidworks|autocad|matlab|simulink|telecom|5g|cloud\s*native|cncf|gdg|ar\/vr|\bvr\b|\bxr\b|game\s*dev|unity|unreal)\b/i;
+
+const GDG_CASUAL_RE = /\b(shots\s*on\s*goal|social\s*@|social\s*hour|happy\s*hour|mixer|hangout|movie\s*night|brunch|dinner|bowling|trivia\s*night|coffee\s*coding|networking\s*night|smartmouth|watch\s*party|picnic|after[\s-]?party)\b/i;
+
+const GDG_TECH_TOPIC_RE = /\b(ai|ml|machine\s*learning|deep\s*learning|llm|genai|gen[\s-]?ai|gemini|gemma|prompt(?:ing)?|automation|android|kotlin|flutter|cloud|gcp|firebase|kubernetes|k8s|docker|devops|web|react|angular|node|python|java\b|javascript|typescript|go\b|golang|rust|api|data|cyber|security|open[\s-]?source|hackathon|hackfiesta|devfest|study\s*jam|codelab|workshop|tech\s*talk|conference|summit|conclave|bootcamp|architecture|backend|frontend|full[\s-]?stack|software|engineering|developer\s*day|build\s*with)\b/i;
+
+/**
+ * Keeps only B.Tech / technical opportunities and strips campus ambassador + non-tech listings.
+ */
+export function isTechnicalOpportunity(item) {
+  if (!item) return false;
+  const cat = String(item.category || "").toLowerCase();
+  if (cat === "ambassador") return false;
+  const title = String(item.name || "");
+  const tracks = Array.isArray(item.tracks) ? item.tracks.join(" ") : "";
+  const org = String(item.organizer || "");
+  const summary = String(item.summary || "").slice(0, 400);
+  const titleAndTracks = `${title} ${tracks}`;
+  const full = `${titleAndTracks} ${org} ${summary}`;
+
+  if (AMBASSADOR_RE.test(title) || /\bambassador\b/i.test(cat)) return false;
+  if (HARD_NON_TECH_TITLE_RE.test(title)) {
+    const hasHardEng = /\b(ai|ml|software|coding|data\s*science|cyber|robotics|embedded|vlsi|blockchain|cloud|kubernetes|python|java|dev)\b/i.test(title);
+    if (!hasHardEng || /\b(bizz[\s-]?quiz|business\s*quiz|movie\s*night|fashion|dance|singing|poetry|debate|\bmun\b|hr\s*intern|sales\s*intern|marketing\s*intern|finance\s*intern|corporate\s*meetup|consulting\s*conclave)\b/i.test(title)) {
+      return false;
+    }
+  }
+  // Reject non-tech role keywords even inside description if it's an internship and title lacks strong tech
+  if (cat === "internship" && /\b(sales|marketing|hr|human\s*resource|finance|accounting|content\s*writ|graphic\s*design|social\s*media|campus\s*ambassador|business\s*dev|telecall|operations|recruiter|video\s*edit|pr\s*intern|public\s*relations|event\s*manage|legal|law\b|fashion|journalism|psychology)\b/i.test(title) && !/\b(software|developer|engineer|data|ml|ai|web|app|android|ios|python|java|cloud|devops|cyber|qa|sde|swe|robotics|iot|embedded|vlsi)\b/i.test(title)) {
+    return false;
+  }
+
+  // Filter casual/social GDG chapter hangouts; keep only genuine technical GDG sessions/talks/workshops/hackathons
+  if (item.source === "gdg") {
+    if (GDG_CASUAL_RE.test(title)) return false;
+    return GDG_TECH_TOPIC_RE.test(title);
+  }
+
+  // Trusted technical feeds
+  if (item.source === "devpost" || item.source === "codeforces" || item.source === "cncf") {
+    return !AMBASSADOR_RE.test(full);
+  }
+  // Hackathons are generally technical unless explicitly non-tech above
+  if (cat === "hackathon") {
+    return !HARD_NON_TECH_TITLE_RE.test(title);
+  }
+  // Quizzes, competitions, internships, and tech events MUST carry clear technical/engineering signals
+  return STRONG_TECH_RE.test(titleAndTracks) || (cat === "event" && STRONG_TECH_RE.test(full));
+}
+
+function defaultGeoRank(it) {
+  const hay = `${it.location || ""} ${it.country || ""} ${it.name || ""} ${it.organizer || ""}`.toLowerCase();
+  const loc = `${it.location || ""} ${it.country || ""}`.toLowerCase();
+  if (/\blucknow\b|\blko\b/.test(hay)) return 0;
+  if (/\bkanpur\b|\bknp\b/.test(hay)) return 1;
+  if (/\bvaranasi\b|\bbanaras\b|\bkashi\b/.test(hay)) return 2;
+  if (/\bgreater\s*noida\b|\bnoida\b/.test(hay)) return 4;
+  if (/\bnew\s*delhi\b|\bdelhi\b/.test(hay)) return 3;
+  if (/\b(prayagraj|allahabad|agra|ghaziabad|meerut|aligarh|bareilly|gorakhpur|jhansi|mathura|moradabad|saharanpur|ayodhya|faizabad|uttar\s*pradesh)\b/.test(loc) || /\bu\.p\.\b/.test(loc)) return 5;
+  if (/\bindia\b/.test(loc) || (it.isIndia && !/global|worldwide|anywhere/i.test(loc) && it.mode !== "online")) return 6;
+  if (it.isIndia) return 7;
+  return 8;
+}
+
+function addLocalDays(dateStr, days) {
+  const d = new Date(dateStr + "T12:00:00");
+  if (isNaN(d.getTime())) return dateStr;
+  d.setDate(d.getDate() + days);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export function applyDiscoverFiltersAndSort(list, flt = {}, todayStr = "") {
+  const today = todayStr || new Date().toISOString().slice(0, 10);
+  const rawCat = String(flt.category || "all").toLowerCase();
+  const category = rawCat === "ambassador" ? "all" : rawCat;
+  const mode = String(flt.mode || "all").toLowerCase();
+  const scope = String(flt.scope || "all").toLowerCase();
+  const fee = String(flt.fee || "all").toLowerCase();
+  const location = String(flt.location || "").trim().toLowerCase();
+  const qLow = String(flt.q || "").trim().toLowerCase();
+  const win = String(flt.dateWin || "all").toLowerCase();
+  const fromDate = String(flt.fromDate || "").trim();
+  const sortMode = String(flt.sort || "date_asc").toLowerCase();
+
+  let maxDate = "";
+  if (win === "7d") maxDate = addLocalDays(today, 7);
+  else if (win === "30d") maxDate = addLocalDays(today, 30);
+  else if (win === "90d") maxDate = addLocalDays(today, 90);
+
+  const filtered = (list || []).filter(it => {
+    if (!isTechnicalOpportunity(it)) return false;
+    if (category !== "all" && it.category !== category) return false;
+    if (mode !== "all" && it.mode !== mode) return false;
+    if (scope === "india" && !it.isIndia) return false;
+    // Exclude international offline events unless user explicitly typed a custom location filter
+    if (!location && it.mode === "offline" && !it.isIndia) return false;
+    if (scope === "worldwide" && it.isIndia && it.source === "unstop" && it.mode === "offline") return false;
+    if (fee === "free" && it.feeType !== "free") return false;
+    if (fee === "paid" && it.feeType !== "paid") return false;
+    if (location && !`${it.location} ${it.country} ${it.organizer}`.toLowerCase().includes(location)) return false;
+    if (qLow) {
+      const hay = `${it.name} ${it.organizer} ${(it.tracks || []).join(" ")} ${it.summary} ${it.location}`.toLowerCase();
+      if (!qLow.split(/\s+/).every(tok => hay.includes(tok))) return false;
+    }
+    const firstDate = (it.milestones && it.milestones[0] && it.milestones[0].date) || "";
+    if (fromDate && (!firstDate || firstDate < fromDate)) return false;
+    if (maxDate && (!firstDate || firstDate < today || firstDate > maxDate)) return false;
+    return true;
+  });
+
+  const useCustomSort = sortMode === "date_desc" || sortMode === "popular";
+  filtered.sort((a, b) => {
+    const ad = (a.milestones && a.milestones[0] && a.milestones[0].date) || "9999-99-99";
+    const bd = (b.milestones && b.milestones[0] && b.milestones[0].date) || "9999-99-99";
+    const aOpen = ad >= today ? 0 : 1;
+    const bOpen = bd >= today ? 0 : 1;
+    if (aOpen !== bOpen) return aOpen - bOpen;
+
+    if (sortMode === "popular") {
+      const rd = (b.registrations || 0) - (a.registrations || 0);
+      if (rd !== 0) return rd;
+    } else if (sortMode === "date_desc") {
+      if (ad !== bd) {
+        if (ad === "9999-99-99") return 1;
+        if (bd === "9999-99-99") return -1;
+        return bd.localeCompare(ad);
+      }
+    } else {
+      if (ad !== bd) return ad.localeCompare(bd);
+    }
+
+    if (!useCustomSort && !location) {
+      const ga = defaultGeoRank(a), gb = defaultGeoRank(b);
+      if (ga !== gb) return ga - gb;
+    }
+
+    const at = (a.milestones && a.milestones[0] && a.milestones[0].time) || "99:99";
+    const bt = (b.milestones && b.milestones[0] && b.milestones[0].time) || "99:99";
+    if (at !== bt) return at.localeCompare(bt);
+    return (b.registrations || 0) - (a.registrations || 0);
+  });
+
+  return filtered;
+}
 
 const HEAVY_LIVE = new Set(["Event"]);
 const DELIVERABLE = new Set(["Submission", "Idea Submission"]);

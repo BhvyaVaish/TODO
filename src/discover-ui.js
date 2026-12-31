@@ -3,18 +3,24 @@ import { discoverWithGemini } from "./ai.js";
 import {
   analyzeOpportunityClashes,
   analyzeTrackedClashes,
+  applyDiscoverFiltersAndSort,
   buildMultiEventPlan,
+  DISCOVER_CATEGORIES,
   existingMilestones,
+  isTechnicalOpportunity,
   MILESTONE_TYPES,
   recommendBetween
 } from "./discover.js";
 
 const FLT_KEY = "sk_disc_flt";
-const DEFAULT_FLT = { category: "all", scope: "all", mode: "all", fee: "all", location: "", q: "", useAi: true };
+const DEFAULT_FLT = { category: "all", scope: "all", mode: "all", fee: "all", dateWin: "all", fromDate: "", sort: "date_asc", location: "", q: "", useAi: true };
 
 function loadFlt() {
-  try { return Object.assign({}, DEFAULT_FLT, JSON.parse(localStorage.getItem(FLT_KEY) || "{}")); }
-  catch { return Object.assign({}, DEFAULT_FLT); }
+  try {
+    const f = Object.assign({}, DEFAULT_FLT, JSON.parse(localStorage.getItem(FLT_KEY) || "{}"));
+    if (f.category === "ambassador") f.category = "all";
+    return f;
+  } catch { return Object.assign({}, DEFAULT_FLT); }
 }
 function saveFlt(f) {
   try { localStorage.setItem(FLT_KEY, JSON.stringify(f)); } catch {}
@@ -38,6 +44,7 @@ export function createDiscoverUi(deps) {
   const A = W.A;
 
   let flt = loadFlt();
+  let rawItems = [];
   let items = [];
   let sources = [];
   let apiWarn = "";
@@ -69,7 +76,7 @@ export function createDiscoverUi(deps) {
   }
 
   function catLabel(cat) {
-    return ({ hackathon: "Hackathon", internship: "Internship", ambassador: "Ambassador", competition: "Competition" })[cat] || "Event";
+    return ({ hackathon: "Hackathon", internship: "Tech Internship", quiz: "Tech Quiz", competition: "Tech Competition", event: "Tech Event" })[cat] || "Tech Event";
   }
 
   function renderHtml() {
@@ -82,9 +89,9 @@ export function createDiscoverUi(deps) {
 
     const fltHtml =
       '<div class="ds-flt">' +
-        '<div class="lb" style="margin-bottom:6px">Discover live opportunities (India &amp; worldwide)</div>' +
+        '<div class="lb" style="margin-bottom:6px">Discover B.Tech technical opportunities (India &amp; worldwide)</div>' +
         '<div class="chips" style="padding:2px 0 6px">' +
-          [["all", "All"], ["hackathon", "Hackathons"], ["internship", "Internships"], ["ambassador", "Ambassadors"], ["competition", "Competitions"]].map(x =>
+          DISCOVER_CATEGORIES.map(x =>
             '<button type="button" class="fl' + (flt.category === x[0] ? " on" : "") + '" data-a="dsfcat" data-i="' + x[0] + '">' + x[1] + '</button>'
           ).join("") +
         '</div>' +
@@ -99,11 +106,21 @@ export function createDiscoverUi(deps) {
             [["all", "Free / Paid"], ["free", "Free only"], ["paid", "Paid only"]].map(x => '<option value="' + x[0] + '"' + (flt.fee === x[0] ? " selected" : "") + '>' + x[1] + '</option>').join("") +
           '</select>' +
         '</div>' +
+        '<div class="grid3" style="gap:6px;margin-top:6px">' +
+          '<select id="ds_win" aria-label="Date range" style="padding:8px;font-size:12.5px">' +
+            [["all", "All dates"], ["7d", "Next 7 days"], ["30d", "Next 30 days"], ["90d", "Next 90 days"]].map(x => '<option value="' + x[0] + '"' + (flt.dateWin === x[0] ? " selected" : "") + '>' + x[1] + '</option>').join("") +
+          '</select>' +
+          '<input id="ds_from" type="date" aria-label="From date" value="' + W.esc(flt.fromDate || "") + '" style="padding:7px 8px;font-size:12px">' +
+          '<select id="ds_sort" aria-label="Sort order" style="padding:8px;font-size:12.5px">' +
+            [["date_asc", "Nearest first"], ["date_desc", "Latest first"], ["popular", "Most popular"]].map(x => '<option value="' + x[0] + '"' + (flt.sort === x[0] ? " selected" : "") + '>' + x[1] + '</option>').join("") +
+          '</select>' +
+        '</div>' +
         '<div class="grid2" style="gap:6px;margin-top:6px">' +
           '<input id="ds_loc" placeholder="City / country (optional)" value="' + W.esc(flt.location) + '" style="padding:9px 10px;font-size:13px">' +
           '<input id="ds_q" placeholder="Keyword (AI, Web3, Python…)" value="' + W.esc(flt.q) + '" style="padding:9px 10px;font-size:13px">' +
         '</div>' +
-        (hasAi ? '<label class="sw" style="margin:6px 0 4px;font-size:12.5px"><input id="ds_ai" type="checkbox"' + (flt.useAi ? " checked" : "") + '> Also search live web via Gemini AI (best for ambassadors &amp; niche events)</label>' : '<div class="mu" style="margin-top:6px;font-size:12px">Add a Gemini API key in <b>You → AI</b> to unlock live AI web search for extra ambassador &amp; global programs.</div>') +
+        (hasAi ? '<label class="sw" style="margin:6px 0 4px;font-size:12.5px"><input id="ds_ai" type="checkbox"' + (flt.useAi ? " checked" : "") + '> Also search live web via Gemini AI (best for meetups, conclaves &amp; tech fests)</label>' : '<div class="mu" style="margin-top:6px;font-size:12px">Add a Gemini API key in <b>You → AI</b> to unlock live AI web search for extra tech meetups, conclaves &amp; global events.</div>') +
+        '<div class="mu" style="margin-top:6px;font-size:11.5px;line-height:1.4">Sources: Unstop (tech), Devpost, Codeforces, Remotive (software/data), CNCF &amp; GDG Community' + (hasAi ? ' + Gemini AI Search' : '') + '. Non-tech &amp; campus ambassador listings are filtered out.</div>' +
         '<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">' +
           '<button type="button" class="btn f1" data-a="dssearch"' + (loading ? " disabled" : "") + '>' + (loading ? "Searching live…" : "Search live") + '</button>' +
           '<button type="button" class="btn s" data-a="dsmanplan">Manual multi-plan</button>' +
@@ -113,7 +130,7 @@ export function createDiscoverUi(deps) {
     let body = "";
     if (apiWarn) body += '<div class="sg" style="margin-top:4px">' + W.esc(apiWarn) + '</div>';
     if (loading && !items.length) {
-      body += '<div class="empty"><div class="ty" style="justify-content:center"><i></i><i></i><i></i></div>Fetching hackathons, internships, ambassadors &amp; competitions…</div>';
+      body += '<div class="empty"><div class="ty" style="justify-content:center"><i></i><i></i><i></i></div>Fetching technical hackathons, internships, quizzes, competitions &amp; events…</div>';
     } else if (!items.length) {
       body += '<div class="empty">' + (fetchedOnce ? "No matches for these filters. Try broadening Location, Mode, or Fee." : "Tap <b>Search live</b> to fetch open opportunities matching your filters.") + '</div>';
     } else {
@@ -157,6 +174,9 @@ export function createDiscoverUi(deps) {
     if ($("ds_scope")) flt.scope = $("ds_scope").value;
     if ($("ds_mode")) flt.mode = $("ds_mode").value;
     if ($("ds_fee")) flt.fee = $("ds_fee").value;
+    if ($("ds_win")) flt.dateWin = $("ds_win").value;
+    if ($("ds_from")) flt.fromDate = $("ds_from").value;
+    if ($("ds_sort")) flt.sort = $("ds_sort").value;
     if ($("ds_loc")) flt.location = $("ds_loc").value.trim();
     if ($("ds_q")) flt.q = $("ds_q").value.trim();
     if ($("ds_ai")) flt.useAi = !!$("ds_ai").checked;
@@ -194,11 +214,12 @@ export function createDiscoverUi(deps) {
           sources.push("gemini-search");
           aiItems.forEach((x, idx) => {
             if (!x || !x.name) return;
-            collected.push({
+            const aiCat = ["hackathon", "internship", "quiz", "competition", "event"].includes(x.category) ? x.category : "competition";
+            const cand = {
               id: "ai:" + idx + ":" + String(x.name).slice(0, 20).replace(/\W+/g, ""),
               source: "gemini",
-              category: x.category || "competition",
-              kind: x.category === "internship" || x.category === "ambassador" ? "event" : "competition",
+              category: aiCat,
+              kind: aiCat === "internship" || aiCat === "event" ? "event" : "competition",
               name: String(x.name).trim(),
               organizer: String(x.organizer || "").trim(),
               mode: ["online", "offline", "hybrid"].includes(x.mode) ? x.mode : "online",
@@ -214,10 +235,11 @@ export function createDiscoverUi(deps) {
               summary: String(x.summary || "").trim(),
               registrations: 0,
               link: String(x.link || "").trim(),
-              eff: Number(x.eff) || 12,
+              eff: Number(x.eff) || (aiCat === "quiz" ? 3 : aiCat === "event" ? 4 : 12),
               milestones: Array.isArray(x.milestones) ? x.milestones.filter(m => m && m.date && m.date >= W.td()) : [],
               detailLoaded: true
-            });
+            };
+            if (isTechnicalOpportunity(cand)) collected.push(cand);
           });
           if (apiWarn) apiWarn += " Showing live Gemini Search results instead.";
         }
@@ -228,14 +250,15 @@ export function createDiscoverUi(deps) {
       apiWarn += " Add a Gemini key in You → AI or push/deploy to enable /api/discover.";
     }
 
-    // Dedupe by normalized link or title
+    // Dedupe by normalized link or title, enforce technical filter, and apply default date/custom sort
     const seen = new Set();
-    items = collected.filter(it => {
+    rawItems = collected.filter(it => {
       const k = (it.link || it.name || "").toLowerCase().replace(/\/+$/, "");
       if (!k || seen.has(k)) return false;
       seen.add(k);
       return true;
     });
+    items = applyDiscoverFiltersAndSort(rawItems, flt, W.td());
     fetchedOnce = true;
     loading = false;
     W.render();
@@ -354,7 +377,7 @@ export function createDiscoverUi(deps) {
       if (!existing) {
         existing = W.newComp({
           name: opp.name,
-          kind: opp.kind || (opp.category === "internship" || opp.category === "ambassador" ? "event" : "competition"),
+          kind: opp.kind || (opp.category === "internship" || opp.category === "event" ? "event" : "competition"),
           org: opp.organizer || "",
           loc: opp.location || opp.mode || "",
           desc: [opp.eligibility ? "Eligibility: " + opp.eligibility : "", opp.teamSize ? "Team: " + opp.teamSize : "", opp.summary || ""].filter(Boolean).join("\n"),
@@ -556,8 +579,11 @@ export function createDiscoverUi(deps) {
   document.addEventListener("change", e => {
     const t = e.target;
     if (t.id === "ds_scope") { flt.scope = t.value; saveFlt(flt); }
-    else if (t.id === "ds_mode") { flt.mode = t.value; saveFlt(flt); }
-    else if (t.id === "ds_fee") { flt.fee = t.value; saveFlt(flt); }
+    else if (t.id === "ds_mode") { flt.mode = t.value; saveFlt(flt); if (rawItems.length) { items = applyDiscoverFiltersAndSort(rawItems, flt, W.td()); W.render(); } }
+    else if (t.id === "ds_fee") { flt.fee = t.value; saveFlt(flt); if (rawItems.length) { items = applyDiscoverFiltersAndSort(rawItems, flt, W.td()); W.render(); } }
+    else if (t.id === "ds_win") { flt.dateWin = t.value; saveFlt(flt); if (rawItems.length) { items = applyDiscoverFiltersAndSort(rawItems, flt, W.td()); W.render(); } }
+    else if (t.id === "ds_from") { flt.fromDate = t.value; saveFlt(flt); if (rawItems.length) { items = applyDiscoverFiltersAndSort(rawItems, flt, W.td()); W.render(); } }
+    else if (t.id === "ds_sort") { flt.sort = t.value; saveFlt(flt); if (rawItems.length) { items = applyDiscoverFiltersAndSort(rawItems, flt, W.td()); W.render(); } }
     else if (t.id === "ds_ai") { flt.useAi = !!t.checked; saveFlt(flt); }
     if (t.dataset && t.dataset.dspf && planState) {
       const r = planState.rows[+t.dataset.dspidx];

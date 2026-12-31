@@ -102,16 +102,27 @@ export async function extractScheduleFromFile({ key, model, name, mimeType, base
 }
 export async function discoverWithGemini({ key, model, filters = {}, today, fetchImpl }) {
   const d = today || new Date().toISOString().slice(0, 10);
-  const cat = filters.category && filters.category !== "all" ? filters.category : "hackathons, internships, ambassador programs, and competitions";
+  const catMap = {
+    hackathon: "technical hackathons",
+    internship: "technical/engineering internships (software, AI/ML, data, cloud, cyber, electronics, robotics — B.Tech friendly)",
+    quiz: "technical quizzes (coding, CS, AI/ML, cybersecurity, engineering, cloud, tech trivia — NO business/general quizzes)",
+    competition: "technical competitions (coding, DSA, CTF, ML/AI, robotics, hardware, engineering, open-source — NO non-tech/business/marketing)",
+    event: "technical events (developer meetups, tech conclaves, engineering conferences, summits, workshops, DevFests, webinars — NO corporate/non-tech events)"
+  };
+  const cat = (filters.category && catMap[filters.category]) || "technical hackathons, B.Tech/engineering internships, technical quizzes, coding/engineering competitions, and technical events (meetups, conclaves, conferences, workshops, DevFests)";
   const scope = filters.scope === "india" ? "in India" : filters.scope === "worldwide" ? "worldwide (international)" : "in India and worldwide";
   const mode = filters.mode && filters.mode !== "all" ? filters.mode : "online or offline or hybrid";
   const fee = filters.fee === "free" ? "FREE entry only" : filters.fee === "paid" ? "paid entry" : "free or paid";
   const loc = filters.location ? `Location preference: ${filters.location}.` : "";
   const kw = filters.q ? `Keyword focus: ${filters.q}.` : "";
-  const prompt = `Today is ${d}. Use Google Search to find up to 10 REAL, currently open or upcoming ${cat} ${scope}, mode: ${mode}, fee: ${fee}. ${loc} ${kw}
-Only include real events you found via search with their exact official URL and real upcoming dates on or after ${d}. Do not invent events or URLs.
+  const prompt = `Today is ${d}. Target audience: B.Tech (engineering / CS / tech) student.
+Use Google Search to find up to 12 REAL, currently open or upcoming ${cat} ${scope}, mode: ${mode}, fee: ${fee}. ${loc} ${kw}
+STRICT rules:
+- TECHNICAL ONLY (CS, software, AI/ML, data, cloud, cybersecurity, web/app, IoT, embedded, robotics, VLSI, electronics, mechanical/electrical/civil/EV/engineering).
+- NEVER include campus ambassador programs, sales/marketing/HR/finance/content internships, business quizzes, debates, MUN, art, fashion, or non-tech corporate meetups.
+- Only include real events found via search with exact official URL and upcoming dates on or after ${d}. Do not invent events or URLs.
 Return compact JSON ONLY (no markdown, no explanation):
-{"items":[{"name":string,"organizer":string,"category":"hackathon"|"internship"|"ambassador"|"competition","mode":"online"|"offline"|"hybrid","location":string,"country":string,"feeType":"free"|"paid"|"unknown","feeLabel":string,"prize":string,"teamSize":string,"eligibility":string,"tracks":[string],"summary":string,"link":string,"eff":number,"milestones":[{"type":"Registration"|"Idea Submission"|"Round"|"Submission"|"Event"|"Result"|"Other","label":string,"date":"YYYY-MM-DD","time":"HH:MM"|""}]}]}`;
+{"items":[{"name":string,"organizer":string,"category":"hackathon"|"internship"|"quiz"|"competition"|"event","mode":"online"|"offline"|"hybrid","location":string,"country":string,"feeType":"free"|"paid"|"unknown","feeLabel":string,"prize":string,"teamSize":string,"eligibility":string,"tracks":[string],"summary":string,"link":string,"eff":number,"milestones":[{"type":"Registration"|"Idea Submission"|"Round"|"Submission"|"Event"|"Result"|"Other","label":string,"date":"YYYY-MM-DD","time":"HH:MM"|""}]}]}`;
   const body = {
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     tools: [{ google_search: {} }],

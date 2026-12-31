@@ -1,5 +1,6 @@
-// Live opportunity discovery service (Unstop, Devpost, Remotive) — pure Node fetch, zero auth/CAPTCHA.
+// Live B.Tech technical opportunity discovery service (Unstop, Devpost, Codeforces, Remotive, CNCF, GDG) — zero auth/CAPTCHA.
 import { scrapeCompetitionUrl } from "./scraper.js";
+import { applyDiscoverFiltersAndSort, isTechnicalOpportunity } from "../src/discover.js";
 
 const UA = "Mozilla/5.0 (compatible; TODOPlanner/1.0; +https://todo-planned.vercel.app)";
 const TIMEOUT_MS = 9000;
@@ -57,8 +58,9 @@ function estimateEffort(category, mode) {
   if (category === "hackathon") return mode === "offline" ? 28 : 20;
   if (category === "competition") return 14;
   if (category === "internship") return 6;
-  if (category === "ambassador") return 4;
-  return 10;
+  if (category === "quiz") return 3;
+  if (category === "event") return 4;
+  return 8;
 }
 
 function parsePrizeText(item) {
@@ -190,9 +192,10 @@ function dedupeMilestones(list) {
 
 function mapUnstopCategory(item, requestedCat) {
   const t = `${item.title || ""} ${item.type || ""} ${item.subtype || ""}`.toLowerCase();
-  if (/ambassador|campus\s*lead|campus\s*rep|evangelist/.test(t) || requestedCat === "ambassador") return "ambassador";
-  if (item.type === "jobs" || item.type === "internships" || /internship/.test(t)) return "internship";
-  if (item.type === "hackathons" || /hackathon|hack\b|codeathon/.test(t)) return "hackathon";
+  if (item.type === "jobs" || item.type === "internships" || requestedCat === "internship" || /\binternship\b|\bintern\b/.test(t)) return "internship";
+  if (item.type === "hackathons" || requestedCat === "hackathon" || /\bhackathon|hack\b|codeathon|datathon/.test(t)) return "hackathon";
+  if (item.type === "quizzes" || requestedCat === "quiz" || /\bquiz\b|trivia|tech\s*assessment/.test(t)) return "quiz";
+  if (item.type === "workshops" || item.type === "conferences" || requestedCat === "event" || /\b(meetup|conclave|conference|summit|workshop|webinar|tech\s*talk|devfest|fireside|bootcamp|showcase|symposium|colloquium|tech\s*sprint)\b/.test(t)) return "event";
   return "competition";
 }
 
@@ -213,7 +216,7 @@ function mapUnstopItem(item, requestedCat) {
   if (endReg) {
     milestones.push({
       type: "Registration",
-      label: cat === "internship" || cat === "ambassador" ? "Application deadline" : "Last day to register",
+      label: cat === "internship" ? "Application deadline" : "Last day to register",
       date: endReg,
       time: timeFromIso(reg.end_regn_dt || item.end_date)
     });
@@ -224,7 +227,7 @@ function mapUnstopItem(item, requestedCat) {
     rawId: String(item.id),
     source: "unstop",
     category: cat,
-    kind: cat === "hackathon" || cat === "competition" ? "competition" : "event",
+    kind: cat === "hackathon" || cat === "competition" || cat === "quiz" ? "competition" : "event",
     name: String(item.title || "Untitled").trim(),
     organizer: String((item.organisation && item.organisation.name) || "").trim(),
     mode,
@@ -350,6 +353,97 @@ function mapRemotiveItem(j) {
   };
 }
 
+function formatIstParts(ms) {
+  const d = new Date(ms);
+  if (isNaN(d.getTime())) return { date: "", time: "" };
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hour12: false
+    }).formatToParts(d);
+    const get = t => (parts.find(p => p.type === t) || {}).value || "";
+    const hh = get("hour") === "24" ? "00" : get("hour");
+    return { date: `${get("year")}-${get("month")}-${get("day")}`, time: `${hh}:${get("minute")}` };
+  } catch {
+    return { date: isoDate(d.toISOString()), time: timeFromIso(d.toISOString()) };
+  }
+}
+
+function mapCodeforcesItem(c) {
+  const startMs = (Number(c.startTimeSeconds) || 0) * 1000;
+  const durMin = Math.round((Number(c.durationSeconds) || 7200) / 60);
+  const ist = formatIstParts(startMs);
+  return {
+    id: `codeforces:${c.id}`,
+    rawId: String(c.id),
+    source: "codeforces",
+    category: "competition",
+    kind: "competition",
+    name: String(c.name || "Codeforces Round").trim(),
+    organizer: "Codeforces",
+    mode: "online",
+    location: "Online (Global)",
+    country: "Global / India eligible",
+    isIndia: true,
+    feeType: "free",
+    feeLabel: "Free",
+    prize: "Rating & global leaderboard",
+    teamSize: "Solo (1)",
+    eligibility: "Open worldwide",
+    tracks: ["DSA", "Algorithms", "Competitive Programming", c.type || "CF"].filter(Boolean),
+    summary: `Rated online competitive programming contest · Duration ${durMin} min · Starts ${ist.date}${ist.time ? ` ${ist.time} IST` : ""}.`,
+    registrations: 0,
+    link: `https://codeforces.com/contests/${c.id}`,
+    eff: 3,
+    milestones: ist.date ? [{ type: "Round", label: "Contest start", date: ist.date, time: ist.time }] : [],
+    detailLoaded: true
+  };
+}
+
+function mapCommunityEventItem(ev, source) {
+  const ch = ev.chapter || {};
+  const city = String(ch.city || "").trim();
+  const country = String(ch.country_name || ch.country || "").trim();
+  const typeTitle = String(ev.event_type_title || "").trim();
+  const title = String(ev.title || "Tech Meetup").trim();
+  const isVirtual = /online|virtual/i.test(`${typeTitle} ${city} ${title}`);
+  const mode = isVirtual ? "online" : (/hybrid/i.test(`${typeTitle} ${title}`) ? "hybrid" : "offline");
+  const isIndia = /india/i.test(`${country} ${city}`);
+  const loc = isVirtual && (!city || /^online$/i.test(city)) ? "Online (Global)" : ([city, country].filter(Boolean).join(", ") || (mode === "online" ? "Online" : "TBA"));
+  const startRaw = ev.start_date || "";
+  const startMs = new Date(startRaw).getTime();
+  const ist = !isNaN(startMs) ? formatIstParts(startMs) : { date: isoDate(startRaw), time: timeFromIso(startRaw) };
+  const tracks = source === "cncf"
+    ? ["Cloud Native", "Kubernetes", "DevOps", "Open Source"]
+    : [typeTitle].filter(Boolean);
+  return {
+    id: `${source}:${ev.id || title.slice(0, 24).replace(/\W+/g, "")}`,
+    rawId: String(ev.id || ""),
+    source,
+    category: "event",
+    kind: "event",
+    name: title,
+    organizer: ch.title || (source === "cncf" ? "CNCF Community" : "Google Developer Groups"),
+    mode,
+    location: loc,
+    country: country || (isVirtual ? "Global" : ""),
+    isIndia,
+    feeType: "free",
+    feeLabel: "Free",
+    prize: "Networking & learning",
+    teamSize: "Solo / Open",
+    eligibility: "Open to developers & students",
+    tracks,
+    summary: stripHtml(ev.description_short || typeTitle || `${source.toUpperCase()} technical community event`).slice(0, 260),
+    registrations: 0,
+    link: String(ev.url || ev.event_url || "").trim(),
+    eff: 3,
+    milestones: ist.date ? [{ type: "Event", label: typeTitle || "Tech event", date: ist.date, time: ist.time }] : [],
+    detailLoaded: true
+  };
+}
+
 async function fetchJson(url, fetchImpl) {
   const f = fetchImpl || fetch;
   const r = await f(url, { headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
@@ -358,17 +452,20 @@ async function fetchJson(url, fetchImpl) {
 }
 
 export async function discoverOpportunities(params = {}, fetchImpl) {
-  const category = String(params.category || "all").toLowerCase();
+  const rawCat = String(params.category || "all").toLowerCase();
+  const category = rawCat === "ambassador" ? "all" : rawCat;
   const mode = String(params.mode || "all").toLowerCase();
   const scope = String(params.scope || "all").toLowerCase();
   const fee = String(params.fee || "all").toLowerCase();
   const location = String(params.location || "").trim().toLowerCase();
   const q = String(params.q || "").trim();
   const perSource = Math.max(6, Math.min(20, parseInt(params.limit, 10) || 14));
+  const today = new Date().toISOString().slice(0, 10);
 
   const tasks = [];
   const sources = [];
   const errors = [];
+  const markSource = s => { if (!sources.includes(s)) sources.push(s); };
 
   const qEnc = q ? `&searchTerm=${encodeURIComponent(q)}` : "";
   const want = cat => category === "all" || category === cat;
@@ -376,98 +473,166 @@ export async function discoverOpportunities(params = {}, fetchImpl) {
   if (want("hackathon")) {
     tasks.push(
       fetchJson(`https://unstop.com/api/public/opportunity/search-result?opportunity=hackathons&per_page=${perSource}&oppstatus=open${qEnc}`, fetchImpl)
-        .then(j => { sources.push("unstop:hackathons"); return ((j.data && j.data.data) || []).map(x => mapUnstopItem(x, "hackathon")); })
+        .then(j => { markSource("unstop:hackathons"); return ((j.data && j.data.data) || []).map(x => mapUnstopItem(x, "hackathon")); })
         .catch(e => { errors.push(`unstop-hackathons: ${e.message}`); return []; })
     );
     const dq = q ? `&search=${encodeURIComponent(q)}` : "";
     tasks.push(
       fetchJson(`https://devpost.com/api/hackathons?page=1&per_page=${perSource}&open_state[]=open${dq}`, fetchImpl)
-        .then(j => { sources.push("devpost"); return ((j.hackathons) || []).map(mapDevpostItem); })
+        .then(j => { markSource("devpost"); return ((j.hackathons) || []).map(mapDevpostItem); })
         .catch(e => { errors.push(`devpost: ${e.message}`); return []; })
     );
   }
 
   if (want("competition")) {
+    const compQueries = q ? [q] : ["coding", "engineering"];
+    for (const term of compQueries) {
+      tasks.push(
+        fetchJson(`https://unstop.com/api/public/opportunity/search-result?opportunity=competitions&per_page=${perSource}&oppstatus=open&searchTerm=${encodeURIComponent(term)}`, fetchImpl)
+          .then(j => { markSource("unstop:competitions"); return ((j.data && j.data.data) || []).map(x => mapUnstopItem(x, "competition")); })
+          .catch(e => { errors.push(`unstop-competitions: ${e.message}`); return []; })
+      );
+    }
     tasks.push(
-      fetchJson(`https://unstop.com/api/public/opportunity/search-result?opportunity=competitions&per_page=${perSource}&oppstatus=open${qEnc}`, fetchImpl)
-        .then(j => { sources.push("unstop:competitions"); return ((j.data && j.data.data) || []).map(x => mapUnstopItem(x, "competition")); })
-        .catch(e => { errors.push(`unstop-competitions: ${e.message}`); return []; })
+      fetchJson("https://codeforces.com/api/contest.list?gym=false", fetchImpl)
+        .then(j => {
+          markSource("codeforces");
+          const nowSec = Date.now() / 1000;
+          return (j.result || [])
+            .filter(c => c && c.phase === "BEFORE" && Number(c.startTimeSeconds) > nowSec)
+            .sort((a, b) => a.startTimeSeconds - b.startTimeSeconds)
+            .slice(0, 6)
+            .map(mapCodeforcesItem);
+        })
+        .catch(e => { errors.push(`codeforces: ${e.message}`); return []; })
     );
+  }
+
+  if (want("quiz")) {
+    const quizQueries = q ? [q] : ["tech", "coding"];
+    for (const term of quizQueries) {
+      tasks.push(
+        fetchJson(`https://unstop.com/api/public/opportunity/search-result?opportunity=quizzes&per_page=${perSource}&oppstatus=open&searchTerm=${encodeURIComponent(term)}`, fetchImpl)
+          .then(j => { markSource("unstop:quizzes"); return ((j.data && j.data.data) || []).map(x => mapUnstopItem(x, "quiz")); })
+          .catch(e => { errors.push(`unstop-quizzes: ${e.message}`); return []; })
+      );
+    }
   }
 
   if (want("internship")) {
-    tasks.push(
-      fetchJson(`https://unstop.com/api/public/opportunity/search-result?opportunity=internships&per_page=${perSource}&oppstatus=open${qEnc}`, fetchImpl)
-        .then(j => { sources.push("unstop:internships"); return ((j.data && j.data.data) || []).map(x => mapUnstopItem(x, "internship")); })
-        .catch(e => { errors.push(`unstop-internships: ${e.message}`); return []; })
-    );
+    const internQueries = q ? [q] : ["software", "engineering"];
+    for (const term of internQueries) {
+      tasks.push(
+        fetchJson(`https://unstop.com/api/public/opportunity/search-result?opportunity=internships&per_page=${perSource}&oppstatus=open&searchTerm=${encodeURIComponent(term)}`, fetchImpl)
+          .then(j => { markSource("unstop:internships"); return ((j.data && j.data.data) || []).map(x => mapUnstopItem(x, "internship")); })
+          .catch(e => { errors.push(`unstop-internships: ${e.message}`); return []; })
+      );
+    }
+    const remCats = ["software-dev", "data"];
     const rq = q ? `&search=${encodeURIComponent(q + " intern")}` : "&search=intern";
-    tasks.push(
-      fetchJson(`https://remotive.com/api/remote-jobs?limit=${Math.min(12, perSource)}${rq}`, fetchImpl)
-        .then(j => {
-          sources.push("remotive");
-          return ((j.jobs) || [])
-            .filter(x => /intern|trainee|graduate|apprentice|fellow/i.test(`${x.title || ""} ${(x.tags || []).join(" ")}`))
-            .slice(0, 10)
-            .map(mapRemotiveItem);
-        })
-        .catch(e => { errors.push(`remotive: ${e.message}`); return []; })
-    );
+    for (const rc of remCats) {
+      tasks.push(
+        fetchJson(`https://remotive.com/api/remote-jobs?category=${rc}&limit=16${rq}`, fetchImpl)
+          .then(j => {
+            markSource("remotive");
+            return ((j.jobs) || [])
+              .filter(x => /intern|trainee|graduate|apprentice|fellow/i.test(`${x.title || ""} ${(x.tags || []).join(" ")}`))
+              .slice(0, 8)
+              .map(mapRemotiveItem);
+          })
+          .catch(e => { errors.push(`remotive: ${e.message}`); return []; })
+      );
+    }
   }
 
-  if (want("ambassador")) {
-    const aq = encodeURIComponent(q ? `ambassador ${q}` : "ambassador");
+  if (want("event")) {
+    const evSearch = q ? q : "tech";
     tasks.push(
-      fetchJson(`https://unstop.com/api/public/opportunity/search-result?opportunity=all&searchTerm=${aq}&per_page=${perSource}&oppstatus=open`, fetchImpl)
-        .then(j => { sources.push("unstop:ambassador"); return ((j.data && j.data.data) || []).map(x => mapUnstopItem(x, "ambassador")); })
-        .catch(e => { errors.push(`unstop-ambassador: ${e.message}`); return []; })
+      fetchJson(`https://unstop.com/api/public/opportunity/search-result?opportunity=workshops&per_page=${perSource}&oppstatus=open&searchTerm=${encodeURIComponent(evSearch)}`, fetchImpl)
+        .then(j => { markSource("unstop:workshops"); return ((j.data && j.data.data) || []).map(x => mapUnstopItem(x, "event")); })
+        .catch(e => { errors.push(`unstop-workshops: ${e.message}`); return []; })
+    );
+    tasks.push(
+      fetchJson(`https://unstop.com/api/public/opportunity/search-result?opportunity=conferences&per_page=${perSource}&oppstatus=open&searchTerm=${encodeURIComponent(evSearch)}`, fetchImpl)
+        .then(j => { markSource("unstop:conferences"); return ((j.data && j.data.data) || []).map(x => mapUnstopItem(x, "event")); })
+        .catch(e => { errors.push(`unstop-conferences: ${e.message}`); return []; })
+    );
+    tasks.push(
+      fetchJson(`https://unstop.com/api/public/opportunity/search-result?opportunity=all&per_page=10&oppstatus=open&searchTerm=${encodeURIComponent(q ? `${q} conclave` : "tech conclave")}`, fetchImpl)
+        .then(j => { markSource("unstop:conclaves"); return ((j.data && j.data.data) || []).map(x => mapUnstopItem(x, "event")); })
+        .catch(e => { errors.push(`unstop-conclaves: ${e.message}`); return []; })
+    );
+    tasks.push(
+      fetchJson("https://community.cncf.io/api/search/?result_types=upcoming_event&page_size=20", fetchImpl)
+        .then(j => {
+          markSource("cncf");
+          return (j.results || [])
+            .filter(x => x && isoDate(x.start_date) >= today)
+            .map(x => mapCommunityEventItem(x, "cncf"));
+        })
+        .catch(e => { errors.push(`cncf: ${e.message}`); return []; })
+    );
+    tasks.push(
+      fetchJson("https://gdg.community.dev/api/search/?result_types=upcoming_event&page_size=24", fetchImpl)
+        .then(j => {
+          markSource("gdg");
+          return (j.results || [])
+            .filter(x => x && isoDate(x.start_date) >= today)
+            .map(x => mapCommunityEventItem(x, "gdg"));
+        })
+        .catch(e => { errors.push(`gdg: ${e.message}`); return []; })
     );
   }
 
   const buckets = await Promise.all(tasks);
   const seenUrls = new Set();
-  let items = [];
+  const rawItems = [];
   for (const list of buckets) {
     for (const it of list) {
       if (!it || !it.name) continue;
+      if (!isTechnicalOpportunity(it)) continue; // B.Tech technical-only & zero campus ambassadors
       const key = (it.link || it.id).toLowerCase().replace(/\/+$/, "");
       if (seenUrls.has(key)) continue;
       seenUrls.add(key);
-      items.push(it);
+      rawItems.push(it);
     }
   }
 
-  // Filter strictly on user criteria
-  const qLow = q.toLowerCase();
-  items = items.filter(it => {
-    if (category !== "all" && it.category !== category) return false;
-    if (mode !== "all" && it.mode !== mode) return false;
-    if (scope === "india" && !it.isIndia) return false;
-    if (scope === "worldwide" && it.isIndia && it.source === "unstop" && it.mode === "offline") return false;
-    if (fee === "free" && it.feeType !== "free") return false;
-    if (fee === "paid" && it.feeType !== "paid") return false;
-    if (location && !`${it.location} ${it.country} ${it.organizer}`.toLowerCase().includes(location)) return false;
-    if (qLow) {
-      const hay = `${it.name} ${it.organizer} ${it.tracks.join(" ")} ${it.summary} ${it.location}`.toLowerCase();
-      if (!qLow.split(/\s+/).every(tok => hay.includes(tok))) return false;
-    }
-    return true;
-  });
+  // Filter strictly on B.Tech technical rules + user criteria, ordered chronologically with silent default regional tie-break
+  const items = applyDiscoverFiltersAndSort(rawItems, {
+    category, mode, scope, fee, location, q,
+    dateWin: params.dateWin || "all",
+    fromDate: params.fromDate || "",
+    sort: params.sort || "date_asc"
+  }, today);
 
-  // Sort by soonest open deadline first, breaking ties by popularity/registrations
-  const today = new Date().toISOString().slice(0, 10);
-  items.sort((a, b) => {
-    const ad = (a.milestones[0] && a.milestones[0].date) || "9999-99-99";
-    const bd = (b.milestones[0] && b.milestones[0].date) || "9999-99-99";
-    const aOpen = ad >= today ? 0 : 1;
-    const bOpen = bd >= today ? 0 : 1;
-    if (aOpen !== bOpen) return aOpen - bOpen;
-    if (ad !== bd) return ad < bd ? -1 : 1;
-    return (b.registrations || 0) - (a.registrations || 0);
-  });
+  // When browsing "all", keep the soonest items across all 5 categories up to 60, then preserve strict chronological order
+  let out = items;
+  if (category === "all" && items.length > 60) {
+    const groups = ["hackathon", "internship", "quiz", "competition", "event"].map(c => items.filter(x => x.category === c));
+    const picked = [];
+    for (let round = 0; picked.length < 60; round++) {
+      let added = false;
+      for (const g of groups) {
+        if (round < g.length && picked.length < 60) {
+          picked.push(g[round]);
+          added = true;
+        }
+      }
+      if (!added) break;
+    }
+    out = applyDiscoverFiltersAndSort(picked, {
+      category: "all", mode, scope, fee, location, q,
+      dateWin: params.dateWin || "all",
+      fromDate: params.fromDate || "",
+      sort: params.sort || "date_asc"
+    }, today);
+  } else {
+    out = items.slice(0, 60);
+  }
 
   return {
-    items: items.slice(0, 48),
+    items: out,
     sources,
     errors,
     fetchedAt: Date.now()
@@ -476,7 +641,7 @@ export async function discoverOpportunities(params = {}, fetchImpl) {
 
 export async function fetchOpportunityDetail(params = {}, fetchImpl) {
   const source = String(params.source || "").toLowerCase();
-  const rawId = String(params.rawId || params.id || "").replace(/^(unstop|devpost|remotive):/, "");
+  const rawId = String(params.rawId || params.id || "").replace(/^(unstop|devpost|remotive|codeforces|cncf|gdg):/, "");
   const link = String(params.link || "").trim();
   const today = String(params.today || new Date().toISOString().slice(0, 10));
 

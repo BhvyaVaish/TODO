@@ -545,7 +545,7 @@ export function createApp(options = {}) {
         return json(res, 404, { error: "Not found" });
       }
 
-      // ---- Live Opportunity Discovery (Hackathons, Internships, Ambassadors, Competitions) ----
+      // ---- Live Tech Opportunity Discovery (Hackathons, Tech Internships, Quizzes, Competitions, Tech Events) ----
       if ((req.method === "GET" || req.method === "POST") && pathname === "/api/discover") {
         if (!rateLimit(`disc:${ip}`, 24, 60_000)) return json(res, 429, { error: "Too many discovery requests. Wait a moment." });
         const params = req.method === "POST"

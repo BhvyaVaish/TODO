@@ -2780,7 +2780,7 @@ A.ddlsave = async () => {
   }
 };
 
-/* ---------------- Opportunity Discovery (Hackathons, Internships, Ambassadors) ---------------- */
+/* ---------------- Tech Opportunity Discovery (Hackathons, Internships, Quizzes, Competitions, Tech Events) ---------------- */
 const discUi = createDiscoverUi({
   W, $, aiCfg, nat, getPublicWebUrl, gcalConnected, runGcalSync
 });
