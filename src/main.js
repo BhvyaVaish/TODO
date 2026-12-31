@@ -4,7 +4,8 @@ import { getServerUrl, setServerUrl } from "./api.js";
 import { askGemini, extractFromUrl, extractFromFile, extractScheduleFromFile, testKey, DEFAULT_MODEL } from "./ai.js";
 import { bytesToBase64, decodeUtf8, detectQrUrlFromImage, extractPdfFallbackText, isIcsFile, isSpreadsheetFile, isTextLikeFile, isXlsxFile, normalizeAiMeta, normalizeScheduleResult, parseDelimitedRows, parseIcsEvents, parseScheduleRows, parseXlsxRows, prepareImageForUpload, readPendingShare } from "./share.js";
 import { syncGoogleCalendar, formatGcalError } from "./gcal.js";
-import { dataUrlToBase64, docExtBadge, formatBytes, getBlob, getCachedUrl, hydrateDom, MAX_FILE_BYTES, packNoteAttData, prepareAttachment, saveDoodleDataUrl, unpackNoteAttData } from "./note-media.js";
+import { dataUrlToBase64, docExtBadge, formatBytes, formatDuration, getBlob, getCachedUrl, hydrateDom, MAX_FILE_BYTES, packNoteAttData, prepareAttachment, readFileAsDataUrl, saveAudioDataUrl, saveDoodleDataUrl, unpackNoteAttData } from "./note-media.js";
+import { createDiscoverUi } from "./discover-ui.js";
 import * as nat from "./native.js";
 
 const W = window, $ = id => document.getElementById(id), A = W.A, sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -527,6 +528,7 @@ async function begin(u) {
   if (seq !== beginSeq || !user || user.uid !== u.uid) return;
   nat.scheduleSoon(); W.render();
   if (pendingShortcutAction) runShortcutAction(pendingShortcutAction);
+  maybeAutoPromptPermissions();
 }
 function onUser(u) {
   authReady = true; user = u;
@@ -591,7 +593,7 @@ function showGate() { if (!fb.configured) return; auErr = ""; auInfo = ""; auRes
 function hideGate() { $("au").className = ""; $("au").innerHTML = ""; auReset = false; auInfo = ""; auGoogleSetup = false; }
 A.aumode = i => { auMode = i; auErr = ""; drawGate(); };
 A.aushow = () => { showGate(); };
-A.auguest = () => { mode = "guest"; localStorage.setItem("sk_mode", "guest"); hideGate(); W.render(); drainPendingShare(); if (pendingShortcutAction) runShortcutAction(pendingShortcutAction); };
+A.auguest = () => { mode = "guest"; localStorage.setItem("sk_mode", "guest"); hideGate(); W.render(); drainPendingShare(); if (pendingShortcutAction) runShortcutAction(pendingShortcutAction); maybeAutoPromptPermissions(); };
 A.augcidhide = () => { auGoogleSetup = false; auErr = ""; drawGate(); };
 A.augcidsave = async () => {
   const v = ($("au_gcid") && $("au_gcid").value.trim()) || "";
@@ -1996,6 +1998,220 @@ function handleInviteUrl(rawUrl) {
   else if (authReady) showGate();
 }
 
+/* ---------------- Permissions Hub (Startup + You tab) ---------------- */
+const PERMS_SEEN_KEY = "sk_perms_seen_v1";
+let permBusy = false;
+let permAutoChecked = false;
+let webMicState = "unknown";
+
+async function refreshWebMicPerm() {
+  if (nat.isNative) return webMicState;
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      const r = await navigator.permissions.query({ name: "microphone" });
+      webMicState = r.state || "prompt";
+      return webMicState;
+    }
+  } catch {}
+  webMicState = (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) ? "prompt" : "unsupported";
+  return webMicState;
+}
+
+function getPermsItems() {
+  if (nat.isNative) {
+    const p = nat.perms;
+    const notif = p.notifications || nat.rem.perm || "prompt";
+    const mic = p.mic || "prompt";
+    const cal = p.calendar || (nat.rem.calGranted ? "granted" : "prompt");
+    const exact = p.exactAlarm || nat.rem.exact || "granted";
+    const fsi = p.fullScreenIntent || "granted";
+    const list = [
+      { key: "notifications", name: "Notifications", desc: "Silent task & note reminders, digests, and ringing alarms.", st: notif, act: notif === "granted" ? "" : (notif === "denied" ? "permset" : "permreq") },
+      { key: "mic", name: "Microphone", desc: "Record voice notes and use speech-to-text dictation in Notes.", st: mic, act: mic === "granted" ? "" : (mic === "denied" ? "permset" : "permreq") },
+      { key: "calendar", name: "Phone Calendar", desc: "Sync competition dates & goal deadlines to Google/Samsung Calendar offline.", st: cal, act: cal === "granted" ? "" : (cal === "denied" ? "permset" : "permreq") },
+    ];
+    if (!p.apiLevel || p.apiLevel >= 31) {
+      list.push({ key: "exactAlarm", name: "Exact alarms", desc: "Fire Remind Me & alarmed tasks/notes at the exact minute (even in Doze).", st: exact, act: exact === "granted" ? "" : "permexact" });
+    }
+    if (p.apiLevel >= 34) {
+      list.push({ key: "fullScreenIntent", name: "Lock-screen alarms", desc: "Show the full-screen ringing alarm UI over your lock screen.", st: fsi, act: fsi === "granted" ? "" : "permfsi" });
+    }
+    return list;
+  }
+  const hasNotif = typeof Notification !== "undefined";
+  const np = hasNotif ? Notification.permission : "unsupported";
+  const mp = webMicState === "unknown" ? ((typeof navigator !== "undefined" && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) ? "prompt" : "unsupported") : webMicState;
+  return [
+    { key: "notifications", name: "Notifications", desc: "Browser & PWA alerts for timed tasks, notes, and reminders.", st: np, act: np === "default" ? "permreq" : (np === "denied" ? "permhint" : "") },
+    { key: "mic", name: "Microphone", desc: "Record voice notes and use voice dictation inside Notes.", st: mp, act: mp === "prompt" ? "permreq" : (mp === "denied" ? "permhint" : "") },
+  ];
+}
+
+function permBadgeHtml(st) {
+  if (st === "granted") return '<span class="perm-st ok">Allowed</span>';
+  if (st === "denied") return '<span class="perm-st bad">Blocked</span>';
+  if (st === "unsupported") return '<span class="perm-st info">Unavailable</span>';
+  return '<span class="perm-st warn">Needed</span>';
+}
+
+function permActionBtnHtml(it) {
+  if (!it.act) return "";
+  const lbl = it.act === "permexact" || it.act === "permfsi" ? "Settings" : it.act === "permset" ? "App settings" : it.act === "permhint" ? "How to allow" : "Allow";
+  return '<button type="button" class="btn s" style="padding:7px 11px;font-size:12px;flex:none" data-a="' + it.act + '" data-i="' + it.key + '">' + lbl + '</button>';
+}
+
+function buildPermissionsSheetHtml() {
+  const items = getPermsItems();
+  const okN = items.filter(x => x.st === "granted").length;
+  const needAny = items.some(x => x.st !== "granted" && x.st !== "unsupported");
+  const builtin = nat.isNative
+    ? [
+        ["Photos, audio & files", "System picker (no broad storage access needed)", "Ready"],
+        ["Biometric / device lock", nat.perms.biometricLabel || (nat.bio.enrolled ? nat.bio.label : "Not set up"), nat.perms.biometric === "granted" || nat.bio.enrolled ? "Allowed" : "Optional"],
+        ["Internet & sync", "Cloud sync, team invites, AI, link previews", "Active"],
+        ["Vibration, wake lock & boot restore", "Alarm ringing, haptics & reboot rescheduling", "Active"],
+        ["Camera", "Not required — photo upload uses the gallery picker", "Not needed"],
+      ]
+    : [
+        ["Photos, audio & files", "Browser file picker (no broad access needed)", "Ready"],
+        ["Offline storage (IndexedDB)", "Notes, attachments & cached app shell", "Active"],
+        ["Camera", "Not required — uses file picker", "Not needed"],
+      ];
+  return '<div id="perm_sheet">' +
+    '<h2>App <em>permissions</em></h2>' +
+    '<div class="mu" style="margin-bottom:8px">' + okN + ' of ' + items.length + ' interactive permissions allowed. Grant each below so reminders, alarms, voice notes, and calendar sync work properly.</div>' +
+    items.map(it =>
+      '<div class="perm-row">' +
+        '<div class="f1" style="min-width:0"><b>' + W.esc(it.name) + '</b><div class="mu" style="font-size:12.5px">' + W.esc(it.desc) + '</div>' + permBadgeHtml(it.st) + '</div>' +
+        permActionBtnHtml(it) +
+      '</div>'
+    ).join("") +
+    '<div class="lb" style="margin:14px 0 4px">Built-in &amp; no popup needed</div>' +
+    builtin.map(b =>
+      '<div class="perm-row" style="padding:7px 0">' +
+        '<div class="f1" style="min-width:0"><b style="font-size:13.5px">' + W.esc(b[0]) + '</b><div class="mu" style="font-size:12px">' + W.esc(b[1]) + '</div></div>' +
+        '<span class="perm-st ' + (b[2] === "Optional" || b[2] === "Not needed" ? "info" : "ok") + '" style="margin-top:0">' + W.esc(b[2]) + '</span>' +
+      '</div>'
+    ).join("") +
+    '<div class="row" style="margin-top:14px;gap:8px;flex-wrap:wrap">' +
+      (needAny ? '<button type="button" class="btn f1" data-a="permall"' + (permBusy ? " disabled" : "") + '>' + (permBusy ? "Requesting…" : "Allow all now") + '</button>' : "") +
+      (nat.isNative && items.some(x => x.st === "denied") ? '<button type="button" class="btn s" data-a="permset">Open app settings</button>' : "") +
+      '<button type="button" class="btn s' + (needAny ? "" : " f1") + '" data-a="close">Done</button>' +
+    '</div>' +
+  '</div>';
+}
+
+function permsSummaryHtml() {
+  const items = getPermsItems();
+  const okN = items.filter(x => x.st === "granted").length;
+  const miss = items.filter(x => x.st !== "granted" && x.st !== "unsupported").map(x => x.name);
+  return '<div class="gn2">' +
+    '<div class="row sp"><span>Permissions granted</span><b>' + okN + ' / ' + items.length + '</b></div>' +
+    '<div class="mu" style="margin-top:4px">' + (miss.length ? 'Still needed: ' + W.esc(miss.join(", ")) : 'Notifications, microphone, and device permissions are ready.') + '</div>' +
+    '<div class="row" style="margin-top:10px;flex-wrap:wrap">' +
+      '<button type="button" class="btn s" data-a="perms">Review all permissions</button>' +
+      (miss.length ? '<button type="button" class="btn" data-a="permall">Allow all</button>' : "") +
+    '</div>' +
+  '</div>';
+}
+
+async function openPermissionsSheet(autoPrompt = false) {
+  if (nat.isNative) await nat.refreshAllPerms();
+  else await refreshWebMicPerm();
+  const html = buildPermissionsSheetHtml();
+  if ($("perm_sheet") && W.sheetOpen && W.sheetOpen()) W.fill(html);
+  else W.sheet(html);
+  if (autoPrompt && nat.isNative) {
+    const p = nat.perms;
+    const needsRuntime = p.notifications === "prompt" || p.mic === "prompt" || p.calendar === "prompt";
+    if (needsRuntime) {
+      setTimeout(() => { A.permall && A.permall(); }, 350);
+    }
+  }
+}
+
+function maybeAutoPromptPermissions() {
+  if (permAutoChecked || !W.S) return;
+  const locked = ($("lk") && $("lk").classList.contains("o")) || ($("au") && $("au").classList.contains("o"));
+  if (locked) return;
+  permAutoChecked = true;
+  let seen = false;
+  try { seen = localStorage.getItem(PERMS_SEEN_KEY) === "1"; } catch {}
+  if (seen) return;
+  try { localStorage.setItem(PERMS_SEEN_KEY, "1"); } catch {}
+  setTimeout(() => {
+    const stillLocked = ($("lk") && $("lk").classList.contains("o")) || ($("au") && $("au").classList.contains("o"));
+    if (stillLocked || (W.sheetOpen && W.sheetOpen())) return;
+    openPermissionsSheet(true).catch(() => {});
+  }, 450);
+}
+
+A.perms = () => { openPermissionsSheet(false).catch(() => {}); };
+A.permall = async () => {
+  if (permBusy) return;
+  permBusy = true;
+  if ($("perm_sheet")) W.fill(buildPermissionsSheetHtml());
+  try {
+    if (nat.isNative) {
+      const p = await nat.requestAllRuntimePerms();
+      if (p.calendar === "granted" && nat.calEnabled && nat.calEnabled()) nat.scheduleSoon();
+      await nat.refreshRem();
+      nat.scheduleSoon();
+      if ($("perm_sheet")) W.fill(buildPermissionsSheetHtml());
+      W.render();
+      if (p.exactAlarm !== "granted") W.toast("Tip: tap Settings next to Exact alarms to let alarms ring on time");
+      else if (p.apiLevel >= 34 && p.fullScreenIntent !== "granted") W.toast("Tip: tap Settings next to Lock-screen alarms");
+    } else {
+      if (typeof Notification !== "undefined" && Notification.permission === "default") {
+        try { await Notification.requestPermission(); } catch {}
+      }
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        try {
+          const st = await navigator.mediaDevices.getUserMedia({ audio: true });
+          st.getTracks().forEach(tr => { try { tr.stop(); } catch {} });
+          webMicState = "granted";
+        } catch (err) {
+          webMicState = (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) ? "denied" : "prompt";
+        }
+      }
+      if ($("perm_sheet")) W.fill(buildPermissionsSheetHtml());
+      W.render();
+    }
+  } finally {
+    permBusy = false;
+    if ($("perm_sheet")) W.fill(buildPermissionsSheetHtml());
+  }
+};
+A.permreq = async key => {
+  try {
+    if (nat.isNative) {
+      await nat.requestPermByKey(key);
+      await nat.refreshRem();
+      nat.scheduleSoon();
+    } else if (key === "notifications") {
+      if (typeof Notification !== "undefined") await Notification.requestPermission();
+    } else if (key === "mic") {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { W.toast("Microphone isn’t supported in this browser"); return; }
+      try {
+        const st = await navigator.mediaDevices.getUserMedia({ audio: true });
+        st.getTracks().forEach(tr => { try { tr.stop(); } catch {} });
+        webMicState = "granted";
+        W.toast("Microphone allowed");
+      } catch (err) {
+        webMicState = (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) ? "denied" : "prompt";
+        W.toast("Microphone permission was blocked. Allow it in browser site settings.");
+      }
+    }
+  } finally {
+    if ($("perm_sheet")) W.fill(buildPermissionsSheetHtml());
+    W.render();
+  }
+};
+A.permexact = async () => { if (nat.isNative) await nat.openExactAlarmSettings(); };
+A.permfsi = async () => { if (nat.isNative) await nat.openFullScreenIntentSettings(); };
+A.permset = async () => { if (nat.isNative) await nat.openAppSettings(); };
+A.permhint = () => { W.toast("Open your browser’s site settings (lock icon near URL) to re-enable this permission."); };
+
 /* ---------------- Notes: attachments & free-hand doodle ---------------- */
 function refreshOpenNoteAtts() {
   if (!W.cur) return;
@@ -2055,9 +2271,158 @@ A.nattdoc = () => {
   const el = $("n_file_doc");
   if (el) { el.value = ""; el.click(); }
 };
+A.nattaud = () => {
+  if (!W.cur) ensureNoteOpenForQuickAction();
+  const el = $("n_file_aud");
+  if (el) { el.value = ""; el.click(); }
+};
 A.nnewimg = () => { ensureNoteOpenForQuickAction(); const el = $("n_file_img"); if (el) { el.value = ""; el.click(); } };
+A.nnewaud = () => { ensureNoteOpenForQuickAction(); const el = $("n_file_aud"); if (el) { el.value = ""; el.click(); } };
+A.nnewrec = () => { ensureNoteOpenForQuickAction(); A.nrec(); };
 A.nnewdoc = () => { ensureNoteOpenForQuickAction(); const el = $("n_file_doc"); if (el) { el.value = ""; el.click(); } };
 A.nnewdoodle = () => { ensureNoteOpenForQuickAction(); A.ndoodle(); };
+
+/* Voice note audio recording (native AAC .m4a on Android, MediaRecorder on Web/PWA) */
+let nrec = null; // { mode: "native"|"web", startMs, iv, mr?, stream?, chunks? }
+
+function renderRecBar() {
+  const bar = $("nrec_bar");
+  const btn = $("nrec_btn");
+  if (btn) {
+    btn.textContent = nrec ? "Stop & save" : "Record";
+    btn.classList.toggle("on", !!nrec);
+  }
+  if (!bar) return;
+  if (!nrec) { bar.innerHTML = ""; return; }
+  const elapsed = formatDuration(Date.now() - nrec.startMs);
+  bar.innerHTML = '<div class="nrec-bar">' +
+    '<div class="row" style="gap:8px"><span class="nrec-dot"></span><span class="nrec-tm" id="nrec_tm">' + elapsed + '</span><span class="mu" style="font-size:12px">Recording…</span></div>' +
+    '<div class="row" style="gap:6px"><button type="button" class="btn s" style="padding:6px 10px;font-size:12px" data-a="nreccancel">Cancel</button><button type="button" class="btn" style="padding:6px 12px;font-size:12px" data-a="nrecsave">Save</button></div>' +
+  '</div>';
+}
+
+function clearRecTimer() {
+  if (nrec && nrec.iv) { clearInterval(nrec.iv); nrec.iv = null; }
+}
+
+function releaseWebStream(st) {
+  if (st && st.getTracks) st.getTracks().forEach(t => { try { t.stop(); } catch {} });
+}
+
+function pickWebAudioMime() {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") return "";
+  for (const m of ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"]) {
+    try { if (MediaRecorder.isTypeSupported(m)) return m; } catch {}
+  }
+  return "";
+}
+
+async function stopNoteRecord(cancel = false) {
+  if (!nrec) return;
+  const active = nrec;
+  nrec = null;
+  clearRecTimer();
+  renderRecBar();
+
+  if (active.mode === "native") {
+    if (cancel) { await nat.cancelNativeAudioRecording(); return; }
+    const res = await nat.stopNativeAudioRecording();
+    if (!res || !res.ok || !res.dataUrl) {
+      W.toast((res && res.error) || "Couldn’t save recording.");
+      return;
+    }
+    if (!W.cur) return;
+    if (!Array.isArray(W.cur.atts)) W.cur.atts = [];
+    const meta = await saveAudioDataUrl(res.dataUrl, res.mime, res.name, res.durationMs, W.cur.atts);
+    W.cur.atts.push(meta);
+    W.noteDraftId = "";
+    W.cur.upd = Date.now();
+    if (W.noteSave) W.noteSave(); else W.save();
+    refreshOpenNoteAtts();
+    W.toast(meta.sync ? "Voice note saved & syncing" : "Voice note saved on this device (over 350 KB)");
+    return;
+  }
+
+  if (cancel) {
+    try { if (active.mr && active.mr.state !== "inactive") active.mr.stop(); } catch {}
+    releaseWebStream(active.stream);
+    return;
+  }
+  const durMs = Math.max(0, Date.now() - active.startMs);
+  const blob = await new Promise(resolve => {
+    const chunks = active.chunks || [];
+    if (!active.mr || active.mr.state === "inactive") {
+      resolve(chunks.length ? new Blob(chunks, { type: active.mime || "audio/webm" }) : null);
+      return;
+    }
+    active.mr.onstop = () => {
+      resolve(chunks.length ? new Blob(chunks, { type: active.mime || active.mr.mimeType || "audio/webm" }) : null);
+    };
+    try { active.mr.stop(); } catch { resolve(null); }
+  });
+  releaseWebStream(active.stream);
+  if (!blob || blob.size === 0) { W.toast("Recording was empty. Try again."); return; }
+  if (!W.cur) return;
+  const dataUrl = await readFileAsDataUrl(blob);
+  if (!Array.isArray(W.cur.atts)) W.cur.atts = [];
+  const meta = await saveAudioDataUrl(dataUrl, blob.type || active.mime || "audio/webm", "", durMs, W.cur.atts);
+  W.cur.atts.push(meta);
+  W.noteDraftId = "";
+  W.cur.upd = Date.now();
+  if (W.noteSave) W.noteSave(); else W.save();
+  refreshOpenNoteAtts();
+  W.toast(meta.sync ? "Voice note saved & syncing" : "Voice note saved on this device (over 350 KB)");
+}
+
+A.nrec = async () => {
+  if (nrec) { await stopNoteRecord(false); return; }
+  if (!W.cur) ensureNoteOpenForQuickAction();
+  if (nat.isNative) {
+    const r = await nat.startNativeAudioRecording();
+    if (!r || !r.ok) {
+      W.toast((r && r.error) || "Microphone unavailable.");
+      if (r && r.denied) openPermissionsSheet(false).catch(() => {});
+      return;
+    }
+    nrec = { mode: "native", startMs: Date.now(), iv: null };
+    renderRecBar();
+    nrec.iv = setInterval(() => {
+      if (!nrec) return;
+      const el = $("nrec_tm");
+      if (el) el.textContent = formatDuration(Date.now() - nrec.startMs);
+    }, 500);
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+    W.toast("Audio recording isn’t supported in this browser. Use Audio to attach a file.");
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    webMicState = "granted";
+    const mime = pickWebAudioMime();
+    const opts = { audioBitsPerSecond: 32000 };
+    if (mime) opts.mimeType = mime;
+    const mr = new MediaRecorder(stream, opts);
+    const chunks = [];
+    mr.ondataavailable = ev => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+    mr.start(250);
+    nrec = { mode: "web", startMs: Date.now(), iv: null, mr, stream, chunks, mime: mime || mr.mimeType || "audio/webm" };
+    renderRecBar();
+    nrec.iv = setInterval(() => {
+      if (!nrec) return;
+      const el = $("nrec_tm");
+      if (el) el.textContent = formatDuration(Date.now() - nrec.startMs);
+    }, 500);
+  } catch (err) {
+    const denied = err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+    if (denied) webMicState = "denied";
+    W.toast(denied ? "Allow microphone permission to record voice notes." : "Couldn’t start audio recording.");
+    if (denied) openPermissionsSheet(false).catch(() => {});
+  }
+};
+A.nrecsave = () => { stopNoteRecord(false).catch(() => {}); };
+A.nreccancel = () => { stopNoteRecord(true).catch(() => {}); };
 
 async function downloadOrShareAtt(att, url) {
   if (!att || !url) { W.toast("File isn’t available on this device."); return; }
@@ -2102,6 +2467,22 @@ A.nattopen = async i => {
         '<div class="row" style="gap:8px;flex-wrap:wrap">' +
           '<button type="button" class="btn s f1" data-a="nattdl" data-i="' + W.esc(att.id) + '">' + (nat.isNative ? "Open / Share" : "Download") + '</button>' +
           (att.kind === "doodle" ? '<button type="button" class="btn s f1" data-a="nattedit" data-i="' + W.esc(att.id) + '">Edit doodle</button>' : "") +
+          '<button type="button" class="btn s" data-a="nattdel" data-i="' + W.esc(att.id) + '">Remove</button>' +
+        '</div>' +
+      '</div>'
+    );
+    return;
+  }
+  if (att.kind === "audio") {
+    const durTxt = att.dur ? " · " + formatDuration(att.dur) : "";
+    W.sheet(
+      '<div style="text-align:center">' +
+        '<div class="n-doc-b" style="display:inline-block;font-size:14px;padding:8px 12px;margin-bottom:10px">' + W.esc(docExtBadge(att.name, att.mime)) + '</div>' +
+        '<h2 style="font-size:20px;overflow-wrap:anywhere">' + W.esc(att.name) + '</h2>' +
+        '<div class="mu" style="margin:6px 0 12px">' + W.esc(formatBytes(att.size)) + durTxt + (att.sync ? " · synced across devices" : " · kept on this device only (over 350 KB)") + '</div>' +
+        '<audio controls autoplay src="' + W.esc(url) + '" style="width:100%;margin-bottom:14px"></audio>' +
+        '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+          '<button type="button" class="btn f1" data-a="nattdl" data-i="' + W.esc(att.id) + '">' + (nat.isNative ? "Open / Share" : "Download audio") + '</button>' +
           '<button type="button" class="btn s" data-a="nattdel" data-i="' + W.esc(att.id) + '">Remove</button>' +
         '</div>' +
       '</div>'
@@ -2399,14 +2780,24 @@ A.ddlsave = async () => {
   }
 };
 
+/* ---------------- Opportunity Discovery (Hackathons, Internships, Ambassadors) ---------------- */
+const discUi = createDiscoverUi({
+  W, $, aiCfg, nat, getPublicWebUrl, gcalConnected, runGcalSync
+});
+
 /* ---------------- wiring ---------------- */
 W.SKH = {
   native: nat.isNative, sync: null, ai, aiReady, cards,
   invitesHtml, shareHtml,
+  discoverHtml: () => discUi.renderHtml(),
+  onDiscoverOpen: () => discUi.onOpen(),
+  trackedClashes: () => discUi.trackedClashes(),
+  hasCompare: true,
   publicUrl: getPublicWebUrl,
   hydrateAtts: root => hydrateDom(root),
   attUrl: id => getCachedUrl(id),
-  closeNoteOverlays: () => { if (ddl) { closeDoodlePad(); return true; } return false; },
+  closeNoteOverlays: () => { if (ddl) { closeDoodlePad(); return true; } if (nrec) { stopNoteRecord(true).catch(() => {}); return true; } return false; },
+  stopNoteRecord: (cancel = true) => { stopNoteRecord(!!cancel).catch(() => {}); },
   bioAvailable: () => !!nat.bio.available,
   bioEnrolled: () => !!nat.bio.enrolled,
   bioLabel: () => nat.bio.label || "Fingerprint / Face",
@@ -2414,7 +2805,7 @@ W.SKH = {
   shareFile: (fn, content, mime) => nat.shareFile(fn, content, mime),
   openExternal: url => nat.openExternal(url),
   syncTheme: pref => syncThemeBars(pref),
-  onUnlocked: () => { drainPendingShare(); if (pendingShortcutAction) runShortcutAction(pendingShortcutAction); },
+  onUnlocked: () => { drainPendingShare(); if (pendingShortcutAction) runShortcutAction(pendingShortcutAction); maybeAutoPromptPermissions(); },
   extractUrl: u => extractUrlDetails(u),
   importFile: (file, extraText) => handleIncomingShare({ text: extraText || "", files: file ? [file] : [] }),
   handleShare: payload => handleIncomingShare(payload),
@@ -2445,7 +2836,7 @@ W.SKH = {
   },
   dot() { return user ? '<span class="sdot s-' + syncState + '" data-sdot title="' + W.esc(statusText()) + '"></span>' : ""; },
   sub() { return user ? "Signed in as " + (user.email || user.displayName) : "All data stays on this device"; },
-  panels() { return W.sec("Account", "") + accountHtml() + pwaHtml() + W.sec("Google Calendar", "") + gcalHtml() + W.sec("Reminders", "") + remHtml() + W.sec("AI assistant", "") + aiHtml(); },
+  panels() { return W.sec("Account", "") + accountHtml() + pwaHtml() + W.sec("Permissions", "") + permsSummaryHtml() + W.sec("Google Calendar", "") + gcalHtml() + W.sec("Reminders", "") + remHtml() + W.sec("AI assistant", "") + aiHtml(); },
   state: () => ({ user, syncState, mode, backend: fb.mode || "firebase" }),
   gcal: { sync: runGcalSync, state: () => ({ connected: gcalConnected(), err: gcalErr, stat: gcalStat }), setToken: setGcalTok },
   nat
@@ -2481,7 +2872,7 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", e => {
   const t = e.target;
-  if (t.id === "n_file_img" || t.id === "n_file_doc") {
+  if (t.id === "n_file_img" || t.id === "n_file_doc" || t.id === "n_file_aud") {
     if (t.files && t.files.length) addFilesToCurrentNote(t.files).catch(() => {});
     t.value = "";
     return;
@@ -2608,6 +2999,9 @@ nat.initNative({
     flushAll();
     checkSharedInbox();
     if (pendingShortcutAction) runShortcutAction(pendingShortcutAction);
+    if ($("perm_sheet") && W.sheetOpen && W.sheetOpen()) {
+      nat.refreshAllPerms().then(() => { if ($("perm_sheet")) W.fill(buildPermissionsSheetHtml()); }).catch(() => {});
+    }
   },
   onShare: payload => {
     if (!payload) return;
@@ -2634,7 +3028,7 @@ if (typeof window !== "undefined" && "launchQueue" in window && window.launchQue
   });
 }
 if (hasShareQuery || (typeof indexedDB !== "undefined")) checkSharedInbox();
-if (fb.configured) fb.onUser(onUser); else { authReady = true; drainPendingShare(); }
+if (fb.configured) fb.onUser(onUser); else { authReady = true; drainPendingShare(); maybeAutoPromptPermissions(); }
 refreshWebPush();
 if (gcalConnected()) setTimeout(() => { runGcalSync({ pull: true }).catch(() => {}); }, 800);
 W.render();

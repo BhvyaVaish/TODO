@@ -5,6 +5,7 @@ import path from "node:path";
 import { openDb, VALID_COLS } from "./db.js";
 import { createAuthService, normalizeEmail, validateEmail } from "./auth.js";
 import { scrapeCompetitionUrl } from "./scraper.js";
+import { discoverOpportunities, fetchOpportunityDetail } from "./discover.js";
 import { buildUserIcs } from "./ics.js";
 import { askGemini, extractFromFile, extractScheduleFromFile, testKey, DEFAULT_MODEL } from "../src/ai.js";
 import { getVapidConfig, sendWebPush } from "./push.js";
@@ -542,6 +543,20 @@ export function createApp(options = {}) {
         }
 
         return json(res, 404, { error: "Not found" });
+      }
+
+      // ---- Live Opportunity Discovery (Hackathons, Internships, Ambassadors, Competitions) ----
+      if ((req.method === "GET" || req.method === "POST") && pathname === "/api/discover") {
+        if (!rateLimit(`disc:${ip}`, 24, 60_000)) return json(res, 429, { error: "Too many discovery requests. Wait a moment." });
+        const params = req.method === "POST"
+          ? await readJsonBody(req)
+          : Object.fromEntries(url.searchParams.entries());
+        if (params && params.action === "detail") {
+          const detail = await fetchOpportunityDetail(params, fetchImpl);
+          return json(res, 200, detail);
+        }
+        const data = await discoverOpportunities(params || {}, fetchImpl);
+        return json(res, 200, data);
       }
 
       // ---- Server-side Competition URL Scraper ----

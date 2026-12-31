@@ -1,21 +1,29 @@
 package app.todo.planner;
 
 import android.Manifest;
+import android.app.AlarmManager;
+import android.app.NotificationManager;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.media.MediaRecorder;
 import android.net.Uri;
+import android.os.Build;
+import android.os.PowerManager;
 import android.provider.CalendarContract;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
 import android.view.Window;
 import androidx.annotation.NonNull;
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -44,10 +52,16 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
 import java.util.TimeZone;
 import java.util.concurrent.Executor;
 import org.json.JSONArray;
@@ -65,6 +79,14 @@ import org.json.JSONArray;
     name = "TodoNative",
     permissions = {
         @Permission(
+            alias = "notifications",
+            strings = { Manifest.permission.POST_NOTIFICATIONS }
+        ),
+        @Permission(
+            alias = "mic",
+            strings = { Manifest.permission.RECORD_AUDIO, Manifest.permission.MODIFY_AUDIO_SETTINGS }
+        ),
+        @Permission(
             alias = "calendar",
             strings = { Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR }
         )
@@ -78,6 +100,9 @@ public class TodoNativePlugin extends Plugin {
     private static String pendingInviteUrl = null;
     private static String pendingNoteId = null;
     private static TodoNativePlugin activeInstance = null;
+    private MediaRecorder audioRecorder = null;
+    private File audioFile = null;
+    private long audioStartMs = 0L;
 
     @Override
     public void load() {
@@ -87,6 +112,7 @@ public class TodoNativePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        releaseAudioRecorder(true);
         if (activeInstance == this) activeInstance = null;
         super.handleOnDestroy();
     }
@@ -820,6 +846,346 @@ public class TodoNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("noteId", id != null ? id : "");
         call.resolve(ret);
+    }
+
+    /* ---------------- Unified Permissions Hub ---------------- */
+
+    private String mapPermState(PermissionState st) {
+        if (st == PermissionState.GRANTED) return "granted";
+        if (st == PermissionState.DENIED) return "denied";
+        return "prompt";
+    }
+
+    private boolean isNotifGranted() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED
+                && NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
+        }
+        return NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
+    }
+
+    private String notifState() {
+        if (isNotifGranted()) return "granted";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return mapPermState(getPermissionState("notifications"));
+        }
+        return "denied";
+    }
+
+    private boolean isMicGranted() {
+        return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private String micState() {
+        if (isMicGranted()) return "granted";
+        return mapPermState(getPermissionState("mic"));
+    }
+
+    private String exactAlarmState() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return "granted";
+        AlarmManager am = (AlarmManager) getContext().getSystemService(Context.ALARM_SERVICE);
+        return (am != null && am.canScheduleExactAlarms()) ? "granted" : "denied";
+    }
+
+    private String fullScreenIntentState() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return "granted";
+        NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+        return (nm != null && nm.canUseFullScreenIntent()) ? "granted" : "denied";
+    }
+
+    private boolean isBatteryOptimizationIgnored() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getContext().getPackageName());
+    }
+
+    private JSObject buildPermissionsSnapshot() {
+        BiometricManager bm = BiometricManager.from(getContext());
+        int strong = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG | BiometricManager.Authenticators.BIOMETRIC_WEAK);
+        int combined = bm.canAuthenticate(authFlags());
+        boolean bioReady = strong == BiometricManager.BIOMETRIC_SUCCESS;
+        boolean devReady = combined == BiometricManager.BIOMETRIC_SUCCESS;
+
+        JSObject ret = new JSObject();
+        ret.put("apiLevel", Build.VERSION.SDK_INT);
+        ret.put("notifications", notifState());
+        ret.put("mic", micState());
+        ret.put("calendar", hasCalendarPermission() ? "granted" : mapPermState(getPermissionState("calendar")));
+        ret.put("exactAlarm", exactAlarmState());
+        ret.put("fullScreenIntent", fullScreenIntentState());
+        ret.put("batteryIgnored", isBatteryOptimizationIgnored());
+        ret.put("biometric", devReady ? "granted" : (strong != BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ? "unavailable" : "none"));
+        ret.put("biometricLabel", bioReady ? "Fingerprint / Face" : (devReady ? "Device lock" : "Not set up"));
+        ret.put("modifyAudio", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.MODIFY_AUDIO_SETTINGS) == PackageManager.PERMISSION_GRANTED ? "granted" : "denied");
+        return ret;
+    }
+
+    @PluginMethod
+    public void getAllPermissionsStatus(PluginCall call) {
+        call.resolve(buildPermissionsSnapshot());
+    }
+
+    @PluginMethod
+    public void requestPermissionByKey(PluginCall call) {
+        String key = call.getString("key", "");
+        if ("notifications".equals(key)) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || isNotifGranted()) {
+                call.resolve(buildPermissionsSnapshot());
+                return;
+            }
+            requestPermissionForAlias("notifications", call, "singlePermCallback");
+            return;
+        }
+        if ("mic".equals(key)) {
+            if (isMicGranted()) {
+                call.resolve(buildPermissionsSnapshot());
+                return;
+            }
+            requestPermissionForAlias("mic", call, "singlePermCallback");
+            return;
+        }
+        if ("calendar".equals(key)) {
+            if (hasCalendarPermission()) {
+                call.resolve(buildPermissionsSnapshot());
+                return;
+            }
+            requestPermissionForAlias("calendar", call, "singlePermCallback");
+            return;
+        }
+        call.resolve(buildPermissionsSnapshot());
+    }
+
+    @PermissionCallback
+    private void singlePermCallback(PluginCall call) {
+        call.resolve(buildPermissionsSnapshot());
+    }
+
+    @PluginMethod
+    public void requestAllRuntimePermissions(PluginCall call) {
+        List<String> aliases = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !isNotifGranted()) {
+            aliases.add("notifications");
+        }
+        if (!isMicGranted()) {
+            aliases.add("mic");
+        }
+        if (!hasCalendarPermission()) {
+            aliases.add("calendar");
+        }
+        if (aliases.isEmpty()) {
+            call.resolve(buildPermissionsSnapshot());
+            return;
+        }
+        requestPermissionForAliases(aliases.toArray(new String[0]), call, "allPermsCallback");
+    }
+
+    @PermissionCallback
+    private void allPermsCallback(PluginCall call) {
+        call.resolve(buildPermissionsSnapshot());
+    }
+
+    @PluginMethod
+    public void openExactAlarmSettings(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Intent i = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                i.setData(Uri.parse("package:" + getContext().getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(i);
+                call.resolve();
+                return;
+            }
+        } catch (Exception ignored) {}
+        openAppSettingsInternal();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openFullScreenIntentSettings(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                Intent i = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+                i.setData(Uri.parse("package:" + getContext().getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(i);
+                call.resolve();
+                return;
+            }
+        } catch (Exception ignored) {}
+        openAppSettingsInternal();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        openAppSettingsInternal();
+        call.resolve();
+    }
+
+    private void openAppSettingsInternal() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            i.setData(Uri.parse("package:" + getContext().getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+        } catch (Exception ignored) {}
+    }
+
+    /* ---------------- Native Voice Note Recording (AAC .m4a) ---------------- */
+
+    @SuppressWarnings("deprecation")
+    private MediaRecorder createRecorder() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return new MediaRecorder(getContext());
+        }
+        return new MediaRecorder();
+    }
+
+    private void releaseAudioRecorder(boolean deleteFile) {
+        if (audioRecorder != null) {
+            try { audioRecorder.stop(); } catch (Exception ignored) {}
+            try { audioRecorder.reset(); } catch (Exception ignored) {}
+            try { audioRecorder.release(); } catch (Exception ignored) {}
+            audioRecorder = null;
+        }
+        if (deleteFile && audioFile != null) {
+            try { if (audioFile.exists()) audioFile.delete(); } catch (Exception ignored) {}
+            audioFile = null;
+        }
+        audioStartMs = 0L;
+    }
+
+    @PluginMethod
+    public void startAudioRecording(PluginCall call) {
+        if (!isMicGranted()) {
+            requestPermissionForAlias("mic", call, "audioMicPermCallback");
+            return;
+        }
+        beginAudioRecording(call);
+    }
+
+    @PermissionCallback
+    private void audioMicPermCallback(PluginCall call) {
+        if (!isMicGranted()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("denied", true);
+            ret.put("error", "Microphone permission is needed to record voice notes.");
+            call.resolve(ret);
+            return;
+        }
+        beginAudioRecording(call);
+    }
+
+    private void beginAudioRecording(PluginCall call) {
+        try {
+            releaseAudioRecorder(true);
+            File dir = new File(getContext().getCacheDir(), "recordings");
+            if (!dir.exists() && !dir.mkdirs()) {
+                call.reject("Could not prepare recording folder");
+                return;
+            }
+            String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+            File out = new File(dir, "voice-note-" + stamp + ".m4a");
+            MediaRecorder mr = createRecorder();
+            mr.setAudioSource(MediaRecorder.AudioSource.MIC);
+            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            mr.setAudioEncodingBitRate(32000);
+            mr.setAudioSamplingRate(22050);
+            mr.setAudioChannels(1);
+            mr.setOutputFile(out.getAbsolutePath());
+            mr.prepare();
+            mr.start();
+            audioRecorder = mr;
+            audioFile = out;
+            audioStartMs = System.currentTimeMillis();
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("startedAt", audioStartMs);
+            call.resolve(ret);
+        } catch (Exception e) {
+            releaseAudioRecorder(true);
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", e.getMessage() != null ? e.getMessage() : "Could not start recording.");
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void stopAudioRecording(PluginCall call) {
+        if (audioRecorder == null || audioFile == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "No active recording.");
+            call.resolve(ret);
+            return;
+        }
+        File target = audioFile;
+        long durMs = Math.max(0L, System.currentTimeMillis() - audioStartMs);
+        String name = target.getName();
+        boolean stoppedOk = true;
+        try {
+            audioRecorder.stop();
+        } catch (Exception e) {
+            stoppedOk = false;
+        }
+        try { audioRecorder.reset(); } catch (Exception ignored) {}
+        try { audioRecorder.release(); } catch (Exception ignored) {}
+        audioRecorder = null;
+        audioFile = null;
+        audioStartMs = 0L;
+
+        if (!stoppedOk || !target.exists() || target.length() == 0L) {
+            try { if (target.exists()) target.delete(); } catch (Exception ignored) {}
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "Recording was too short. Try again.");
+            call.resolve(ret);
+            return;
+        }
+        try {
+            byte[] bytes;
+            try (FileInputStream fis = new FileInputStream(target);
+                 ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[16384];
+                int total = 0;
+                int read;
+                while ((read = fis.read(buf)) != -1) {
+                    total += read;
+                    if (total > MAX_SHARE_BYTES) {
+                        throw new IllegalStateException("Recording is over 12 MB.");
+                    }
+                    bos.write(buf, 0, read);
+                }
+                bytes = bos.toByteArray();
+            }
+            try { target.delete(); } catch (Exception ignored) {}
+            String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("name", name);
+            ret.put("mime", "audio/mp4");
+            ret.put("size", bytes.length);
+            ret.put("durationMs", durMs);
+            ret.put("dataUrl", "data:audio/mp4;base64," + b64);
+            call.resolve(ret);
+        } catch (Exception e) {
+            try { if (target.exists()) target.delete(); } catch (Exception ignored) {}
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", e.getMessage() != null ? e.getMessage() : "Could not read recorded audio.");
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void cancelAudioRecording(PluginCall call) {
+        releaseAudioRecorder(true);
+        call.resolve();
     }
 
     @PluginMethod

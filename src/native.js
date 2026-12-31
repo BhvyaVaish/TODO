@@ -12,6 +12,18 @@ const NOTE_ACTION_TYPE = "sk_note";
 export const rem = { perm: "unknown", exact: "unknown", count: 0, cal: false, calGranted: false };
 export const bio = { available: false, enrolled: false, biometric: false, label: "" };
 export const gauth = { configured: false, hasGoogleServices: false, clientId: "" };
+export const perms = {
+  apiLevel: 0,
+  notifications: "unknown",
+  mic: "unknown",
+  modifyAudio: "unknown",
+  calendar: "unknown",
+  exactAlarm: "unknown",
+  fullScreenIntent: "unknown",
+  batteryIgnored: true,
+  biometric: "unknown",
+  biometricLabel: ""
+};
 let timer = null;
 let reschedRunning = false;
 let reschedQueued = false;
@@ -112,6 +124,74 @@ export async function openExternal(url) {
   if (!isNative) return false;
   await TodoNative.openExternal({ url: String(url || "") });
   return true;
+}
+
+function applyNativePerms(r) {
+  if (!r || typeof r !== "object") return perms;
+  perms.apiLevel = Number(r.apiLevel) || 0;
+  perms.notifications = r.notifications || "unknown";
+  perms.mic = r.mic || "unknown";
+  perms.modifyAudio = r.modifyAudio || "unknown";
+  perms.calendar = r.calendar || "unknown";
+  perms.exactAlarm = r.exactAlarm || "unknown";
+  perms.fullScreenIntent = r.fullScreenIntent || "unknown";
+  perms.batteryIgnored = r.batteryIgnored !== false;
+  perms.biometric = r.biometric || "unknown";
+  perms.biometricLabel = r.biometricLabel || "";
+  rem.perm = perms.notifications === "granted" ? "granted" : (perms.notifications === "denied" ? "denied" : "prompt");
+  rem.exact = perms.exactAlarm === "granted" ? "granted" : "denied";
+  rem.calGranted = perms.calendar === "granted";
+  return perms;
+}
+
+export async function refreshAllPerms() {
+  if (!isNative) return perms;
+  try { return applyNativePerms(await TodoNative.getAllPermissionsStatus()); }
+  catch { return perms; }
+}
+
+export async function requestPermByKey(key) {
+  if (!isNative) return perms;
+  try { return applyNativePerms(await TodoNative.requestPermissionByKey({ key: String(key || "") })); }
+  catch { return perms; }
+}
+
+export async function requestAllRuntimePerms() {
+  if (!isNative) return perms;
+  try { return applyNativePerms(await TodoNative.requestAllRuntimePermissions()); }
+  catch { return perms; }
+}
+
+export async function openExactAlarmSettings() {
+  if (!isNative) return;
+  try { await TodoNative.openExactAlarmSettings(); } catch { await openExact(); }
+}
+
+export async function openFullScreenIntentSettings() {
+  if (!isNative) return;
+  try { await TodoNative.openFullScreenIntentSettings(); } catch {}
+}
+
+export async function openAppSettings() {
+  if (!isNative) return;
+  try { await TodoNative.openAppSettings(); } catch {}
+}
+
+export async function startNativeAudioRecording() {
+  if (!isNative) return { ok: false, error: "Native audio recording is Android-only." };
+  try { return await TodoNative.startAudioRecording(); }
+  catch (e) { return { ok: false, error: (e && e.message) || "Could not start recording." }; }
+}
+
+export async function stopNativeAudioRecording() {
+  if (!isNative) return { ok: false, error: "Native audio recording is Android-only." };
+  try { return await TodoNative.stopAudioRecording(); }
+  catch (e) { return { ok: false, error: (e && e.message) || "Could not stop recording." }; }
+}
+
+export async function cancelNativeAudioRecording() {
+  if (!isNative) return;
+  try { await TodoNative.cancelAudioRecording(); } catch {}
 }
 
 export async function setSystemBars(dark) {
@@ -371,7 +451,7 @@ export async function initNative(hooks = {}) {
     });
   } catch {}
 
-  await Promise.all([takeWidgetPending(), takePendingAlarmActions(), refreshRem(), refreshBio(), refreshGoogleAuth()]);
+  await Promise.all([takeWidgetPending(), takePendingAlarmActions(), refreshRem(), refreshBio(), refreshGoogleAuth(), refreshAllPerms()]);
   await reschedule();
 
   // Pull any cold-start Share-to-TODO payload, shortcut action, invite deep link, or note notification
@@ -433,7 +513,7 @@ export async function initNative(hooks = {}) {
       if (pi && pi.url && hooks.onInviteUrl) hooks.onInviteUrl(pi.url);
     } catch {}
     if (hooks.onResume) hooks.onResume();
-    await Promise.all([refreshRem(), refreshBio()]);
+    await Promise.all([refreshRem(), refreshBio(), refreshAllPerms()]);
     scheduleSoon();
     window.render();
   });

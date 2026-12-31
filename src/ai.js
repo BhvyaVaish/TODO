@@ -100,6 +100,31 @@ export async function extractScheduleFromFile({ key, model, name, mimeType, base
   const s = raw.indexOf("{"), e = raw.lastIndexOf("}");
   return JSON.parse(s >= 0 && e > s ? raw.slice(s, e + 1) : raw);
 }
+export async function discoverWithGemini({ key, model, filters = {}, today, fetchImpl }) {
+  const d = today || new Date().toISOString().slice(0, 10);
+  const cat = filters.category && filters.category !== "all" ? filters.category : "hackathons, internships, ambassador programs, and competitions";
+  const scope = filters.scope === "india" ? "in India" : filters.scope === "worldwide" ? "worldwide (international)" : "in India and worldwide";
+  const mode = filters.mode && filters.mode !== "all" ? filters.mode : "online or offline or hybrid";
+  const fee = filters.fee === "free" ? "FREE entry only" : filters.fee === "paid" ? "paid entry" : "free or paid";
+  const loc = filters.location ? `Location preference: ${filters.location}.` : "";
+  const kw = filters.q ? `Keyword focus: ${filters.q}.` : "";
+  const prompt = `Today is ${d}. Use Google Search to find up to 10 REAL, currently open or upcoming ${cat} ${scope}, mode: ${mode}, fee: ${fee}. ${loc} ${kw}
+Only include real events you found via search with their exact official URL and real upcoming dates on or after ${d}. Do not invent events or URLs.
+Return compact JSON ONLY (no markdown, no explanation):
+{"items":[{"name":string,"organizer":string,"category":"hackathon"|"internship"|"ambassador"|"competition","mode":"online"|"offline"|"hybrid","location":string,"country":string,"feeType":"free"|"paid"|"unknown","feeLabel":string,"prize":string,"teamSize":string,"eligibility":string,"tracks":[string],"summary":string,"link":string,"eff":number,"milestones":[{"type":"Registration"|"Idea Submission"|"Round"|"Submission"|"Event"|"Result"|"Other","label":string,"date":"YYYY-MM-DD","time":"HH:MM"|""}]}]}`;
+  const body = {
+    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    tools: [{ google_search: {} }],
+    generationConfig: { temperature: 0.1 }
+  };
+  const r = parseResponse(await call(model || DEFAULT_MODEL, key, body, fetchImpl));
+  if (!r.text) return [];
+  const raw = r.text.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
+  const s = raw.indexOf("{"), e = raw.lastIndexOf("}");
+  const parsed = JSON.parse(s >= 0 && e > s ? raw.slice(s, e + 1) : raw);
+  return Array.isArray(parsed.items) ? parsed.items : [];
+}
+
 export async function testKey({ key, model, fetchImpl }) {
   const r = await call(model || DEFAULT_MODEL, key, { contents: [{ role: "user", parts: [{ text: "Reply with the single word: ready" }] }], generationConfig: { temperature: 0, maxOutputTokens: 20 } }, fetchImpl);
   return parseResponse(r).text || "ok";

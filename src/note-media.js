@@ -108,10 +108,18 @@ export function dataUrlToBase64(dataUrl) {
   return comma >= 0 ? s.slice(comma + 1) : s;
 }
 
+export function formatDuration(ms) {
+  const sec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m + ":" + (s < 10 ? "0" : "") + s;
+}
+
 export function classifyAttachment(name, mime) {
   const m = String(mime || "").toLowerCase();
   const n = String(name || "").toLowerCase();
   if (m.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(n)) return "img";
+  if (m.startsWith("audio/") || /\.(mp3|m4a|wav|ogg|webm|aac|flac|opus|amr)$/i.test(n)) return "audio";
   return "doc";
 }
 
@@ -125,6 +133,12 @@ export function docExtBadge(name, mime) {
   if (mt.includes("sheet") || mt.includes("excel")) return "XLS";
   if (mt.includes("presentation") || mt.includes("powerpoint")) return "PPT";
   if (mt.includes("csv")) return "CSV";
+  if (mt.startsWith("audio/mp4") || mt.includes("m4a")) return "M4A";
+  if (mt.includes("mpeg") || mt.includes("mp3")) return "MP3";
+  if (mt.includes("wav")) return "WAV";
+  if (mt.includes("ogg") || mt.includes("opus")) return "OGG";
+  if (mt.includes("webm")) return "WEBM";
+  if (mt.startsWith("audio/")) return "AUD";
   if (mt.startsWith("text/")) return "TXT";
   return "FILE";
 }
@@ -256,6 +270,34 @@ export async function saveDoodleDataUrl(dataUrl, existingAtts = [], opts = {}) {
   };
 }
 
+export async function saveAudioDataUrl(dataUrl, mime, name, durationMs = 0, existingAtts = []) {
+  if (!dataUrl || !String(dataUrl).startsWith("data:")) {
+    throw new Error("Couldn’t save voice recording.");
+  }
+  const id = genAttId();
+  const size = dataUrlByteSize(dataUrl);
+  if (size > MAX_FILE_BYTES) {
+    throw new Error("Recording is over 10 MB.");
+  }
+  const cleanMime = String(mime || "audio/mp4").split(";")[0].trim() || "audio/mp4";
+  const ext = cleanMime.includes("webm") ? ".webm" : cleanMime.includes("ogg") ? ".ogg" : cleanMime.includes("wav") ? ".wav" : ".m4a";
+  const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 16);
+  const safeName = String(name || ("voice-note-" + stamp + ext)).slice(0, 100);
+  const used = syncedBytesUsed(existingAtts);
+  const canSync = size <= MAX_SYNC_ITEM_BYTES && (used + dataUrl.length) <= MAX_SYNC_NOTE_BYTES;
+  await putBlob(id, dataUrl);
+  return {
+    id,
+    name: safeName,
+    mime: cleanMime,
+    size,
+    dur: Math.max(0, Math.round(Number(durationMs) || 0)),
+    kind: "audio",
+    at: Date.now(),
+    sync: canSync ? 1 : 0
+  };
+}
+
 export async function packNoteAttData(noteData) {
   if (!noteData || !Array.isArray(noteData.atts) || !noteData.atts.length) return noteData;
   const attData = {};
@@ -301,6 +343,19 @@ export function hydrateDom(rootEl) {
     }
     getBlob(id).then(url => {
       if (url && img.dataset.attImg === id) img.setAttribute("src", url);
+    }).catch(() => {});
+  });
+  const auds = rootEl.querySelectorAll("[data-att-audio]");
+  auds.forEach(aud => {
+    const id = aud.dataset.attAudio;
+    if (!id) return;
+    const cached = memCache.get(id);
+    if (cached) {
+      if (aud.getAttribute("src") !== cached) aud.setAttribute("src", cached);
+      return;
+    }
+    getBlob(id).then(url => {
+      if (url && aud.dataset.attAudio === id) aud.setAttribute("src", url);
     }).catch(() => {});
   });
 }
