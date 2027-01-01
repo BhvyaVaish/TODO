@@ -4,7 +4,7 @@
 
 [![Web](https://img.shields.io/badge/Web-todo--planned.vercel.app-4E6B4D?style=flat-square)](https://todo-planned.vercel.app)
 [![PWA](https://img.shields.io/badge/PWA-Offline_Ready-789575?style=flat-square)](public/manifest.webmanifest)
-[![Android](https://img.shields.io/badge/Android-TODO.apk_v1.0.13-3E7D3A?style=flat-square&logo=android)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk)
+[![Android](https://img.shields.io/badge/Android-TODO.apk_v1.0.15-3E7D3A?style=flat-square&logo=android)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk)
 [![CI](https://img.shields.io/badge/CI-GitHub_Actions-1F2A22?style=flat-square&logo=github)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-E0502F?style=flat-square)](LICENSE)
 
@@ -30,7 +30,7 @@ Sign in with **Google**, **Email/Password**, or continue in **Guest Mode** (loca
 |---|---|---|
 | **Web App** | [todo-planned.vercel.app](https://todo-planned.vercel.app) | Instant browser access with Google Sign-In, Email/Password, live Discover search, and real-time two-way Google Calendar sync. |
 | **PWA (Phone / Desktop)** | Open the web app in Chrome, Edge, or Safari → *Install / Add to Home Screen* | Offline shell caching, quick-add app shortcuts, Web Push notifications, and browser Share-to-TODO. |
-| **Android App (`TODO.apk` v1.0.13)** | Download [**TODO.apk** (Latest Release)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk) or [`releases/TODO.apk`](releases/TODO.apk) | Android 6.0+. Built-in one-tap **Google Sign-In**, compact auto-scrolling home-screen widget, offline ringing alarms & exact notifications (**Done / +5m Snooze**), native `CalendarContract` sync, native **Share-to-TODO**, native AAC voice note recording, **Fingerprint / Face / PIN lock**, app shortcuts, and native file export. |
+| **Android App (`TODO.apk` v1.0.15)** | Download [**TODO.apk** (Latest Release)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk) or [`releases/TODO.apk`](releases/TODO.apk) | Android 6.0+. Built-in one-tap **Google Sign-In**, compact auto-scrolling home-screen widget, offline ringing alarms & exact notifications (**Done / +5m Snooze**), native `CalendarContract` sync, native **Share-to-TODO**, native AAC voice note recording, **Fingerprint / Face / PIN lock**, app shortcuts, and native file export. |
 
 ---
 
@@ -86,9 +86,11 @@ Sign in with **Google**, **Email/Password**, or continue in **Guest Mode** (loca
 - **Timed Note Reminders:** Set silent timed notifications or toggle ringing alarm mode per note.
 - **Snippet Vault & Linking:** Collapsible **Submission Snippet Vault** (GitHub, Live Demo, Pitch, Stack, Team, Bio), entity linking to tasks/events, voice dictation, and local version history.
 
-### Ask — Built-In & Optional AI Assistant
-- **Rule-Based Mode (No Key Needed):** Works out of the box for day planning (`Plan my day`), weekly deadlines (`What's due this week?`), start-by estimates, and URL scraping.
-- **Optional Gemini AI (BYOK):** Paste a free Gemini key under **You → AI** to unlock conversational planning, schedule-photo understanding, and live web search inside Discover — synced automatically across all your devices. All AI-proposed edits use confirmation cards and never change data without approval.
+### Ask — Smart Local & Gemini AI Assistant
+- **Smart Past-Time Rollover:** Saying *"remind me at 3 am"* (or any clock time that has already passed today) automatically schedules it for **tomorrow at 3:00 AM** across chat, quick-add, **+ Remind me**, and Gemini AI tool calls — clearly confirming when it rolls over.
+- **Natural Hinglish & Alarm Intent:** Understands *kal*, *aaj*, *parso*, *subah*, *shaam*, *raat*, *baje*, *noon/midnight*, ringing alarm keywords (*alarm*, *wake me up*), and *silent* reminders.
+- **Smart Local Mode (No Key Needed):** Works out of the box for reminders/alarms, task creation, day planning, deadlines, habit streaks, greetings, starting focus sessions, live **Discover** searches, and URL scraping.
+- **Optional Gemini AI (12 Tools, Key Synced Across Devices):** Add a free Gemini key under **You → AI** (with active model indicator in the **Ask** header and graceful local fallback if offline/rate-limited) for natural multi-turn conversation (14-turn memory), schedule-photo understanding, and live web search inside Discover. Supports **12 confirmation-card tools** — add tasks (with alarm/notes/subtasks), add goals/habits, track competitions, save notes, set note reminders, complete open tasks (today/overdue/upcoming), reschedule/toggle alarms, delete tasks, pause/resume/complete habits, auto-plan your day, start a focus session, and search **Discover** right from chat. Never modifies data without approval.
 
 ### Android-Exclusive Capabilities (`TODO.apk`)
 - **Compact Auto-Scrolling Widget:** Shows today's tasks and habits with a `done/total` counter, closest upcoming event banner, `+` quick-add and refresh buttons, midnight rollover, and automatic Light/Dark mode. Checking a task off moves it to the bottom and auto-scrolls the next undone task to the top while preserving manual scroll.
@@ -145,7 +147,7 @@ TODO/
 │   ├── manifest.webmanifest   # PWA manifest, shortcuts & Web Share Target
 │   └── sw.js                  # Network-first app shell, Web Push & Share Target handler
 ├── releases/
-│   └── TODO.apk               # Signed Android APK (v1.0.13, build 14)
+│   └── TODO.apk               # Signed Android APK (v1.0.15, build 16)
 ├── server/                    # Shared discovery/scraper logic & standalone server modules
 ├── src/
 │   ├── ai.js                  # Gemini REST client (chat, schedule scan, live web search)
@@ -169,7 +171,7 @@ TODO/
 ## Documentation & Links
 
 - **Live Web / PWA:** [todo-planned.vercel.app](https://todo-planned.vercel.app)
-- **Latest Android APK:** [Download TODO.apk (v1.0.13)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk)
+- **Latest Android APK:** [Download TODO.apk (v1.0.15)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk)
 - **Product Guide:** [docs/TODO_APP_GUIDE.md](docs/TODO_APP_GUIDE.md)
 - **Backend & Security Reference:** [docs/TODO_BACKEND.md](docs/TODO_BACKEND.md)
 

@@ -57,7 +57,8 @@ async function commitSharedDelete(sid) {
 function flushPendingSharedDeletes() {
   return Promise.all(Object.keys(deletedShared).filter(sid => !deletedShared[sid].synced || pendingSharedDelTimers[sid]).map(sid => commitSharedDelete(sid)));
 }
-let pwaPrompt = null, pwaInstalled = !!(typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches) || !!navigator.standalone;
+const REPO_URL = "https://github.com/BhvyaVaish/TODO#readme";
+const APK_DOWNLOAD_URL = "https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk";
 const envVapidPub = (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_VAPID_PUBLIC_KEY) || "";
 let webPushCfg = { checked: false, enabled: !!envVapidPub, publicKey: envVapidPub }, webPushSub = null;
 
@@ -184,26 +185,9 @@ if (!nat.isNative && typeof navigator !== "undefined" && "serviceWorker" in navi
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   });
 }
-addEventListener("beforeinstallprompt", e => {
-  e.preventDefault();
-  pwaPrompt = e;
-  W.render();
-});
 addEventListener("appinstalled", () => {
-  pwaPrompt = null;
-  pwaInstalled = true;
   W.toast("TODO installed");
-  W.render();
 });
-A.pwainstall = async () => {
-  if (!pwaPrompt) return;
-  try {
-    pwaPrompt.prompt();
-    const res = await pwaPrompt.userChoice;
-    if (res && res.outcome === "accepted") pwaPrompt = null;
-  } catch {}
-  W.render();
-};
 
 /* ---------------- shared team competitions ---------------- */
 const SHARED_FIELDS = ["name", "kind", "org", "date", "time", "loc", "desc", "status", "link", "fee", "prize", "eff", "team", "ms", "chk", "subs", "refl"];
@@ -586,7 +570,11 @@ function gateHtml(keepE, keepP) {
     '<div class="fld"><label>Password</label><input id="au_p" type="password" autocomplete="' + (auMode == "login" ? "current-password" : "new-password") + '" value="' + W.esc(keepP || "") + '"></div>' +
     (auErr ? '<div class="sg">' + W.esc(auErr) + '</div>' : "") +
     '<button class="btn" data-a="ausub" style="width:100%;margin-top:6px">' + (busy ? "Please wait…" : auMode == "login" ? "Sign in" : "Create account") + '</button>' +
-    '<div class="row" style="justify-content:center;margin-top:14px;flex-wrap:wrap"><button class="chip" data-a="aureset">forgot password</button><button class="chip" data-a="auguest">continue without account</button></div></div>';
+    '<div class="row" style="justify-content:center;margin-top:14px;flex-wrap:wrap"><button class="chip" data-a="aureset">forgot password</button><button class="chip" data-a="auguest">continue without account</button></div>' +
+    '<div class="row" style="justify-content:center;margin-top:8px;gap:8px;flex-wrap:wrap">' +
+      (!nat.isNative ? '<a class="chip g" href="' + APK_DOWNLOAD_URL + '" download="TODO.apk" rel="noopener noreferrer" style="text-decoration:none">Download Android app (.apk)</a>' : "") +
+      '<a class="chip" href="' + REPO_URL + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none">Full info &amp; README ↗</a>' +
+    '</div></div>';
 }
 function drawGate() { const e = $("au_e"), p = $("au_p"); $("au").innerHTML = gateHtml(e && e.value, p && p.value); $("au").className = "o"; }
 function showGate() { if (!fb.configured) return; auErr = ""; auInfo = ""; auReset = false; auGoogleSetup = false; drawGate(); }
@@ -1728,12 +1716,19 @@ function serverCfgHtml() {
     (nat.isNative && fb.mode === "firebase" ? '<div class="mu" style="margin-top:4px">Leave blank to use <code>' + W.esc(getPublicWebUrl()) + '</code> for Share-to-TODO link extraction and team invite links.</div>' : "") + '</div>';
 }
 function pwaHtml() {
-  if (nat.isNative) return "";
-  if (pwaInstalled) return '<div class="gn2"><div class="row sp"><span>App mode</span><b>Installed (PWA)</b></div><div class="mu">Offline shell caching is active.</div></div>';
-  if (pwaPrompt) return '<div class="gn2"><b>Install TODO as an app</b><div class="mu" style="margin:4px 0 8px">Works offline on your desktop or phone home screen.</div><button class="btn s" data-a="pwainstall">Install TODO</button></div>';
-  const ios = typeof navigator !== "undefined" && /iphone|ipad|ipod/i.test(navigator.userAgent || "");
-  if (ios) return '<div class="gn2"><b>Add to Home Screen</b><div class="mu">Tap Safari’s Share button, then choose “Add to Home Screen”.</div></div>';
-  return '<div class="gn2"><div class="row sp"><span>Web app (PWA)</span><b>Offline-ready</b></div><div class="mu">Install anytime from your browser’s address bar or menu.</div></div>';
+  if (nat.isNative) {
+    return '<div class="gn2"><b>About &amp; updates</b><div class="mu" style="margin:4px 0 8px">Read the full feature guide on GitHub or grab the latest synced APK build.</div>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+        '<a class="btn s f1" href="' + REPO_URL + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;text-align:center">Full info &amp; README ↗</a>' +
+        '<a class="btn f1" href="' + APK_DOWNLOAD_URL + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;text-align:center">Latest APK</a>' +
+      '</div></div>';
+  }
+  return '<div class="gn2"><b>Download Android app</b>' +
+    '<div class="mu" style="margin:4px 0 10px">Get the official <b>TODO.apk</b> (Android 6.0+) — automatically synced with this web app. Sign in with the same account on both to keep all tasks, alarms, notes &amp; dates in sync.</div>' +
+    '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+      '<a class="btn f1" href="' + APK_DOWNLOAD_URL + '" download="TODO.apk" rel="noopener noreferrer" style="text-decoration:none;text-align:center">Download Android app (.apk)</a>' +
+      '<a class="btn s f1" href="' + REPO_URL + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;text-align:center">Full info &amp; README ↗</a>' +
+    '</div></div>';
 }
 function accountHtml() {
   if (!fb.configured) {
