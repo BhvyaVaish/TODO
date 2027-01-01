@@ -1,24 +1,39 @@
 const BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
 export const DEFAULT_MODEL = "gemini-flash-latest";
 
+const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"];
+
 function sys(context) {
-  return "You are TODO, the assistant inside a personal planner app used by a student who tracks competitions, tasks, goals, habits and notes.\n" +
-    "Be brief and friendly. Use the tools whenever the user asks you to add, change or complete something. The user confirms every action before it happens, so describe what you propose, never claim it is already done.\n" +
-    "Dates must be YYYY-MM-DD and times HH:MM (24-hour). Work out relative dates (tomorrow, next Friday) from today's date below. If a needed detail is missing, ask one short question instead of guessing.\n" +
-    "For short-term reminders ('remind me in 10 minutes', 'in an hour', 'remind me at 9'), call add_task with in_minutes for relative offsets or compute the next upcoming 24h time (today or tomorrow if already past) with is_reminder: true.\n" +
-    "When the user says they registered for something and gives a link or details, call add_competition with every date you know (Registration, Round, Submission, Result) and status Registered.\n\n" + context;
+  return "You are TODO, a warm, sharp, genuinely helpful personal assistant inside a B.Tech student's planner app (tracking tasks, alarms/reminders, competitions/hackathons, goals, habits, and notes).\n" +
+    "Style:\n" +
+    "- Sound natural, concise, and human — like a thoughtful friend who knows their schedule, never robotic or stiff.\n" +
+    "- Understand casual English, typos, and Hinglish naturally (e.g. 'kal' = tomorrow, 'aaj' = today, 'parso' = day after tomorrow, 'subah' = morning/AM, 'shaam'/'raat' = evening/PM, '3 baje' = 3 o'clock).\n" +
+    "- Remember multi-turn follow-ups ('make it 30 min later', 'actually ring like an alarm', 'add a subtask to that').\n" +
+    "- You can answer general planning, prioritization, study, or tech questions directly without calling a tool.\n" +
+    "Action rules:\n" +
+    "- Use the provided tools whenever the user asks to create, schedule, update, complete, delete, pause, plan, start a focus session, or search technical opportunities.\n" +
+    "- The user taps Apply on confirmation cards before anything mutates, so describe your proposal naturally and never claim it is already saved.\n" +
+    "- Dates MUST be YYYY-MM-DD and times HH:MM (24-hour). Compute relative dates carefully from today's date & tomorrow's date in context below.\n" +
+    "CRITICAL past-time rollover rule:\n" +
+    "- Compare any requested time against the exact local time in context below. If the user gives a clock time without specifying a future date (e.g. 'at 3 am', 'remind me at 9', 'at 14:30') and that time has ALREADY PASSED today (<= current local time), ALWAYS schedule it for TOMORROW's date (next day) — never in the past! Mention briefly in your reply that it was scheduled for tomorrow since that time already passed today.\n" +
+    "- For relative offsets ('in 10 minutes', 'in 1.5 hours'), call add_task (or set_note_reminder) with in_minutes.\n" +
+    "- Set alarm: true when the user wants a ringing alarm/wake-up/reminder ('remind me', 'alarm', 'wake me up'), unless they ask for a 'silent' or 'quiet' notification (then alarm: false).\n" +
+    "- When the user asks to find hackathons, internships, quizzes, competitions, meetups, conclaves, or tech events, call search_discover.\n" +
+    "- When the user shares a link or event details they registered for, call add_competition with every milestone date (Registration, Idea Submission, Round, Submission, Event, Result) and status Registered.\n" +
+    "- Use the notes, clashes, overdue tasks, habits, and focus stats in context to give genuinely smart, personalized advice.\n\n" + context;
 }
 async function call(model, key, body, fetchImpl) {
   const f = fetchImpl || fetch;
-  const r = await f(BASE + encodeURIComponent(model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(body) });
+  const sig = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined;
+  const r = await f(BASE + encodeURIComponent(model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(body), signal: sig });
   let data = null; try { data = await r.json(); } catch (e) {}
   if (!r.ok) {
     const m = (data && data.error && data.error.message) || ("HTTP " + r.status);
-    if (r.status === 429) throw new Error("Gemini’s free limit was reached for now. Try again in a minute.");
-    if (r.status === 400 && /API key/i.test(m)) throw new Error("Gemini rejected the API key. Check it in You → AI.");
-    if (r.status === 403) throw new Error("Gemini refused the key (" + m + ").");
-    if (r.status === 404) throw new Error("Model not found. Change the model name in You → AI.");
-    throw new Error(m);
+    if (r.status === 429) { const err = new Error("Gemini’s free limit was reached for now. Try again in a minute."); err.status = 429; throw err; }
+    if (r.status === 400 && /API key/i.test(m)) { const err = new Error("Gemini rejected the API key. Check it in You → AI."); err.status = 400; throw err; }
+    if (r.status === 403) { const err = new Error("Gemini refused the key (" + m + ")."); err.status = 403; throw err; }
+    if (r.status === 404) { const err = new Error("Model not found. Change the model name in You → AI."); err.status = 404; throw err; }
+    const err = new Error(m); err.status = r.status; throw err;
   }
   return data;
 }
@@ -36,13 +51,26 @@ export function parseResponse(data) {
 // history: [{role:"user"|"model", text}] (plain text only: we never replay tool calls, so no thought signatures are needed)
 export async function askGemini({ key, model, context, history, user, tools, fetchImpl }) {
   const contents = [];
-  history.concat([{ role: "user", text: user }]).forEach(h => {
+  (Array.isArray(history) ? history : []).concat([{ role: "user", text: user }]).forEach(h => {
+    if (!h || !h.text) return;
     const last = contents[contents.length - 1];
     if (last && last.role === h.role) last.parts[0].text += "\n" + h.text; else contents.push({ role: h.role, parts: [{ text: h.text }] });
   });
   while (contents.length && contents[0].role !== "user") contents.shift();
-  const body = { systemInstruction: { parts: [{ text: sys(context) }] }, contents, tools: [{ functionDeclarations: tools }], toolConfig: { functionCallingConfig: { mode: "AUTO" } }, generationConfig: { temperature: 0.4 } };
-  return parseResponse(await call(model || DEFAULT_MODEL, key, body, fetchImpl));
+  const body = { systemInstruction: { parts: [{ text: sys(context) }] }, contents, tools: [{ functionDeclarations: tools }], toolConfig: { functionCallingConfig: { mode: "AUTO" } }, generationConfig: { temperature: 0.6 } };
+  const primary = model || DEFAULT_MODEL;
+  const candidates = [primary, ...FALLBACK_MODELS.filter(m => m !== primary)];
+  let lastErr = null;
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      const data = await call(candidates[i], key, body, fetchImpl);
+      return Object.assign(parseResponse(data), { modelUsed: candidates[i] });
+    } catch (e) {
+      lastErr = e;
+      if (!e || (e.status !== 404 && e.status !== 503)) throw e;
+    }
+  }
+  throw lastErr || new Error("Gemini request failed.");
 }
 // Reads a web page with Gemini's URL-context tool and returns a compact JSON text with the competition details.
 export async function extractFromUrl({ key, model, url, fetchImpl }) {

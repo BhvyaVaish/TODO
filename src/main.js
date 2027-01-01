@@ -1668,6 +1668,12 @@ async function checkSharedInbox() {
 /* ---------------- AI assistant ---------------- */
 const serverAiReady = () => !!(fb.mode === "server" && fb.healthInfo && fb.healthInfo.aiServerConfigured && user);
 const aiReady = () => !!aiCfg().key || serverAiReady();
+const aiStatusLabel = () => {
+  const c = aiCfg();
+  if (c.key) return "Gemini · " + (c.model || DEFAULT_MODEL);
+  if (serverAiReady()) return "Gemini · Server";
+  return "";
+};
 
 async function ai(q) {
   const cfg = aiCfg(), urls = q.match(/https?:\/\/[^\s)]+/g); let userMsg = q;
@@ -1685,11 +1691,11 @@ async function ai(q) {
       userMsg += "\n\n[I couldn’t open that link automatically: " + e.message + "]";
     }
   }
-  const prior = W.S.chat.slice(0, -1).filter(m => m.x).slice(-8).map(m => ({ role: m.r === "u" ? "user" : "model", text: m.x }));
+  const prior = W.S.chat.slice(0, -1).filter(m => m && m.x && !m.err).slice(-14).map(m => ({ role: m.r === "u" ? "user" : "model", text: m.x }));
   const res = cfg.key
     ? await askGemini({ key: cfg.key, model: cfg.model, context: W.aiContext(), history: prior, user: userMsg, tools: W.AI_TOOLS })
     : await fb.aiChat({ model: cfg.model, context: W.aiContext(), history: prior, user: userMsg, tools: W.AI_TOOLS });
-  W.chatPush("a", res.text || (res.calls.length ? "Here’s what I’d do:" : "Done."));
+  W.chatPush("a", res.text || (res.calls.length ? "Here’s what I’d do — tap Apply to confirm:" : "Got it."));
   if (res.calls.length) { const m = W.S.chat[W.S.chat.length - 1]; m.calls = res.calls; m.done = 0; }
 }
 function cards(m, mi) {
@@ -2787,10 +2793,11 @@ const discUi = createDiscoverUi({
 
 /* ---------------- wiring ---------------- */
 W.SKH = {
-  native: nat.isNative, sync: null, ai, aiReady, cards,
+  native: nat.isNative, sync: null, ai, aiReady, aiStatusLabel, cards,
   invitesHtml, shareHtml,
   discoverHtml: () => discUi.renderHtml(),
   onDiscoverOpen: () => discUi.onOpen(),
+  openDiscoverWith: filters => discUi.openWith(filters),
   trackedClashes: () => discUi.trackedClashes(),
   hasCompare: true,
   publicUrl: getPublicWebUrl,
@@ -2872,6 +2879,7 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", e => {
   const t = e.target;
+  if (t.dataset && t.dataset.ai) { const c = aiCfg(); c[t.dataset.ai] = t.value.trim(); aiSave(c); return; }
   if (t.id === "n_file_img" || t.id === "n_file_doc" || t.id === "n_file_aud") {
     if (t.files && t.files.length) addFilesToCurrentNote(t.files).catch(() => {});
     t.value = "";

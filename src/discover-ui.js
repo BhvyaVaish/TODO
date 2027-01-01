@@ -594,6 +594,17 @@ export function createDiscoverUi(deps) {
   return {
     renderHtml,
     onOpen() { if (!fetchedOnce && !loading) runSearch().catch(() => {}); },
+    openWith(overrides = {}) {
+      if (overrides && typeof overrides === "object") {
+        if (overrides.category && ["all", "hackathon", "internship", "quiz", "competition", "event"].includes(overrides.category)) flt.category = overrides.category;
+        if (overrides.mode && ["all", "online", "offline", "hybrid"].includes(overrides.mode)) flt.mode = overrides.mode;
+        if (overrides.fee && ["all", "free", "paid"].includes(overrides.fee)) flt.fee = overrides.fee;
+        if (typeof overrides.q === "string") flt.q = overrides.q.trim();
+        if (typeof overrides.location === "string") flt.location = overrides.location.trim();
+        saveFlt(flt);
+      }
+      runSearch().catch(() => {});
+    },
     trackedClashes: () => analyzeTrackedClashes(W.S, W.td())
   };
 }
