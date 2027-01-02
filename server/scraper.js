@@ -176,6 +176,14 @@ export function extractMetadataFromHtml(html, sourceUrl, todayStr) {
   const name = (ldName || metas["og:title"] || metas["twitter:title"] || titleTag || host).slice(0, 120);
   const organizer = (typeof ldOrg === "string" ? ldOrg : metas["og:site_name"] || host).slice(0, 80);
   const description = (metas["og:description"] || metas.description || "").slice(0, 400);
+  let image = null;
+  const rawImg = metas["og:image"] || metas["twitter:image"] || metas["twitter:image:src"] || "";
+  if (rawImg) {
+    try {
+      const iu = new URL(rawImg, sourceUrl);
+      if (iu.protocol === "http:" || iu.protocol === "https:") image = iu.toString();
+    } catch {}
+  }
 
   const feeMatch = fullText.match(/(?:entry\s*fee|registration\s*fee|fee)\s*[:\-]?\s*([^\n,;]{1,30})/i);
   const prizeMatch = fullText.match(/(?:prize\s*pool|prizes?|worth|cash\s*prize)\s*[:\-]?\s*([^\n,;]{1,40})/i);
@@ -184,6 +192,8 @@ export function extractMetadataFromHtml(html, sourceUrl, todayStr) {
     name,
     organizer,
     link: sourceUrl,
+    domain: host,
+    image,
     description,
     status_hint: "Interested",
     fee: feeMatch ? feeMatch[1].trim() : null,

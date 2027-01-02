@@ -4,7 +4,7 @@
 
 [![Web](https://img.shields.io/badge/Web-todo--planned.vercel.app-4E6B4D?style=flat-square)](https://todo-planned.vercel.app)
 [![PWA](https://img.shields.io/badge/PWA-Offline_Ready-789575?style=flat-square)](public/manifest.webmanifest)
-[![Android](https://img.shields.io/badge/Android-TODO.apk_v1.0.15-3E7D3A?style=flat-square&logo=android)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk)
+[![Android](https://img.shields.io/badge/Android-TODO.apk_v1.0.16-3E7D3A?style=flat-square&logo=android)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk)
 [![CI](https://img.shields.io/badge/CI-GitHub_Actions-1F2A22?style=flat-square&logo=github)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-E0502F?style=flat-square)](LICENSE)
 
@@ -30,7 +30,7 @@ Sign in with **Google**, **Email/Password**, or continue in **Guest Mode** (loca
 |---|---|---|
 | **Web App** | [todo-planned.vercel.app](https://todo-planned.vercel.app) | Instant browser access with Google Sign-In, Email/Password, live Discover search, and real-time two-way Google Calendar sync. |
 | **PWA (Phone / Desktop)** | Open the web app in Chrome, Edge, or Safari → *Install / Add to Home Screen* | Offline shell caching, quick-add app shortcuts, Web Push notifications, and browser Share-to-TODO. |
-| **Android App (`TODO.apk` v1.0.15)** | Download [**TODO.apk** (Latest Release)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk) or [`releases/TODO.apk`](releases/TODO.apk) | Android 6.0+. Built-in one-tap **Google Sign-In**, compact auto-scrolling home-screen widget, offline ringing alarms & exact notifications (**Done / +5m Snooze**), native `CalendarContract` sync, native **Share-to-TODO**, native AAC voice note recording, **Fingerprint / Face / PIN lock**, app shortcuts, and native file export. |
+| **Android App (`TODO.apk` v1.0.16)** | Download [**TODO.apk** (Latest Release)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk) or [`releases/TODO.apk`](releases/TODO.apk) | Android 6.0+. Built-in one-tap **Google Sign-In**, compact auto-scrolling home-screen widget, offline ringing alarms & exact notifications (**Done / +5m Snooze**), native `CalendarContract` sync, native **Share-to-TODO**, native AAC voice note recording, **Fingerprint / Face / PIN lock**, app shortcuts, and native file export. |
 
 ---
 
@@ -78,11 +78,16 @@ Sign in with **Google**, **Email/Password**, or continue in **Guest Mode** (loca
 - **Long & Short-Term Goals:** Name-only quick editing, progress tracking, milestones, and duration-based reminder cadences.
 - **Habits with Exam & Travel Pause:** Daily, custom-day, and weekly schedules with streak-safe **Pause mode** (no broken streaks or nudges while away), streak freezes, and 12-week activity heatmaps.
 
-### Notes — Rich Capture & Organization
-- **Google Keep-Style Cards:** Pinned and unpinned sections, grid/list layout toggle, color coding, checklists (`[ ]` / `[x]`), and **automatic cleanup of empty notes**.
-- **Images, Documents & Freehand Doodles:** Attach photos and documents right inside notes, plus a built-in **freehand doodle pad** with brush size, color choices, and undo.
+### Notes — Rich Capture, Archive & Organization
+- **Google Keep-Style Cards & Archive:** Pinned and unpinned sections, **`Notes | Archive`** toggle with live counts (synced across devices), grid/list layout toggle, color coding, and **automatic cleanup of empty notes**.
+- **Hover (Web) & Long-Press (Phone) Quick Actions:** Hover over any note card on desktop or long-press on mobile to **Pin/Unpin**, **Change color**, **Archive/Unarchive**, **Share**, or **Delete** without opening the note.
+- **Rich Text Formatting (WhatsApp-Compatible):** Scrollable editor toolbar for **H1**, **H2**, **Normal**, **Indent / Outdent**, **Bold (`*text*`)**, **Italic (`_text_`)**, **Underline**, and **Strikethrough (`~text~`)** — with a **Share** button that converts formatting cleanly for WhatsApp and other apps (plus `Tab` / `Shift+Tab` indentation).
+- **Undo & Redo:** 50-step Undo/Redo buttons in the editor toolbar (plus `Ctrl/Cmd+Z` and `Ctrl/Cmd+Y` / `Ctrl/Cmd+Shift+Z`).
+- **Smart Checklists:** Checked items (`[x]`) automatically move into a separate **`Completed (N)`** section at the bottom (collapsed on cards, expanded in **View** mode).
+- **Clickable Links & Auto Thumbnail Previews:** Full URLs and bare links (`linkedin.com/...`, `github.com/...`) render underlined and directly clickable, with a Google Keep-style **link preview card** showing thumbnail, title, domain, and `↗` arrow (fetched via OpenGraph with favicon/letter fallback).
+- **Images, Documents & Freehand Doodles:** Attach photos and documents right inside notes, plus a built-in **freehand doodle pad** with brush size, color choices, and undo — and a responsive mobile **New note** button grid.
 - **Voice Notes & Audio Attachments:** Record voice notes natively in **AAC (`.m4a`)** on Android or via **MediaRecorder** on web, attach audio files, and play them back inline inside the note.
-- **Cross-Device Media Sync:** Small attachments (`≤ 350 KB` per file, up to `650 KB` per note) sync automatically across Web, PWA, and Android while staying within Firestore's document limits; larger attachments stay safely stored on-device in IndexedDB.
+- **Cross-Device Media Sync:** No hard limit on total note count (each note is its own Firestore doc under the 1 MiB limit). Small attachments (`≤ 350 KB` per file, up to `650 KB` per note) sync automatically across Web, PWA, and Android; larger blobs stay safely on-device in IndexedDB.
 - **Timed Note Reminders:** Set silent timed notifications or toggle ringing alarm mode per note.
 - **Snippet Vault & Linking:** Collapsible **Submission Snippet Vault** (GitHub, Live Demo, Pitch, Stack, Team, Bio), entity linking to tasks/events, voice dictation, and local version history.
 
@@ -147,7 +152,7 @@ TODO/
 │   ├── manifest.webmanifest   # PWA manifest, shortcuts & Web Share Target
 │   └── sw.js                  # Network-first app shell, Web Push & Share Target handler
 ├── releases/
-│   └── TODO.apk               # Signed Android APK (v1.0.15, build 16)
+│   └── TODO.apk               # Signed Android APK (v1.0.16, build 17)
 ├── server/                    # Shared discovery/scraper logic & standalone server modules
 ├── src/
 │   ├── ai.js                  # Gemini REST client (chat, schedule scan, live web search)
@@ -171,7 +176,7 @@ TODO/
 ## Documentation & Links
 
 - **Live Web / PWA:** [todo-planned.vercel.app](https://todo-planned.vercel.app)
-- **Latest Android APK:** [Download TODO.apk (v1.0.15)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk)
+- **Latest Android APK:** [Download TODO.apk (v1.0.16)](https://github.com/BhvyaVaish/TODO/releases/latest/download/TODO.apk)
 - **Product Guide:** [docs/TODO_APP_GUIDE.md](docs/TODO_APP_GUIDE.md)
 - **Backend & Security Reference:** [docs/TODO_BACKEND.md](docs/TODO_BACKEND.md)
 

@@ -968,6 +968,49 @@ A.copycal = () => {
 };
 
 /* ---------------- Share to TODO ---------------- */
+const LINK_PREV_CACHE_KEY = "sk_lprev_v1";
+function readLinkPrevCache() { try { return JSON.parse(localStorage.getItem(LINK_PREV_CACHE_KEY) || "{}") || {}; } catch { return {}; } }
+function writeLinkPrevCache(map) {
+  try {
+    const keys = Object.keys(map);
+    if (keys.length > 120) keys.sort((a, b) => (map[a].at || 0) - (map[b].at || 0)).slice(0, keys.length - 120).forEach(k => delete map[k]);
+    localStorage.setItem(LINK_PREV_CACHE_KEY, JSON.stringify(map));
+  } catch {}
+}
+async function fetchLinkPreviewMeta(rawUrl) {
+  const u = String(rawUrl || "").trim();
+  if (!/^https?:\/\//i.test(u)) return null;
+  const cache = readLinkPrevCache();
+  const hit = cache[u];
+  if (hit && hit.at && Date.now() - hit.at < 7 * 864e5) return hit;
+  let domain = "";
+  try { domain = new URL(u).hostname.replace(/^www\./, ""); } catch { return null; }
+  let title = domain, image = "";
+  try {
+    let meta = null;
+    if (fb.extractUrl) {
+      meta = await fb.extractUrl(u, W.td());
+    } else {
+      const base = nat.isNative ? getPublicWebUrl() : "";
+      const r = await fetch(base + "/api/extract-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: u, today: W.td() })
+      });
+      if (r.ok) meta = await r.json();
+    }
+    if (meta && typeof meta === "object") {
+      if (meta.name) title = String(meta.name).trim().slice(0, 120);
+      if (meta.domain) domain = String(meta.domain).trim().replace(/^www\./, "");
+      if (meta.image && /^https?:\/\//i.test(meta.image)) image = String(meta.image).trim();
+    }
+  } catch {}
+  const prev = { url: u, title: title || domain, domain, image, at: Date.now() };
+  cache[u] = prev;
+  writeLinkPrevCache(cache);
+  return prev;
+}
+
 async function extractUrlDetails(u) {
   let meta = null;
   if (fb.extractUrl) {
@@ -2809,6 +2852,7 @@ W.SKH = {
   syncTheme: pref => syncThemeBars(pref),
   onUnlocked: () => { drainPendingShare(); if (pendingShortcutAction) runShortcutAction(pendingShortcutAction); maybeAutoPromptPermissions(); },
   extractUrl: u => extractUrlDetails(u),
+  fetchLinkPreview: u => fetchLinkPreviewMeta(u),
   importFile: (file, extraText) => handleIncomingShare({ text: extraText || "", files: file ? [file] : [] }),
   handleShare: payload => handleIncomingShare(payload),
   saved() { if (sync) sync.saved(); bumpDirtySharedComps(); scheduleSharedPush(); scheduleGcalPush(); nat.scheduleSoon(); },
